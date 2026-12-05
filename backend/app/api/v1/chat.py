@@ -4,7 +4,7 @@ import json
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from loguru import logger
@@ -16,9 +16,13 @@ from app.core.agent.langgraph_agent import compile_agent
 from app.core.agent.nodes import AgentState
 from app.core.agent.tools import get_agent_tools
 from app.core.chat.router import route
+from app.core.chat.sources import normalise_sources, tool_source
+from app.core.chat.stream_guard import AttemptTracker
 from app.core.chat.viz import normalise_viz
 from app.core.chat.workflows import WorkflowContext, run_workflow
 from app.core.llm.gateway import LLMGatewayError, get_llm_gateway
+from app.core.llm.usage import TokenUsage
+from app.core.rag.retriever import knowledge_count
 from app.core.safety.filter import append_disclaimer, check_content
 from app.domain.models.user import User
 from app.domain.services.chat_service import (
@@ -77,8 +81,9 @@ async def api_create_session(
 
 @router.get("/sessions", response_model=ChatSessionListResponse)
 async def api_list_sessions(
-    skip: int = 0,
-    limit: int = 20,
+    # 约束必须在入参上：`skip=-1` 会让 SQL OFFSET 为负 → asyncpg 直接 500（S12 实测）
+    skip: int = Query(0, ge=0, le=100000),
+    limit: int = Query(20, ge=1, le=100),
     current_user: User = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
@@ -139,6 +144,8 @@ async def api_send_message(
       向后兼容。**同时落库**（``chat_messages.viz``），否则刷新后图就没了。
     - ``{"type": "done", "session_id": "...", "message_id": N}`` — 结束
     - ``{"type": "error", "content": "..."}`` — 出错
+    - ``{"type": "notice", "level": "warn", "text": "..."}`` — 结构化提示（P1-7），
+      如知识库为空；由前端统一渲染，前端同样按未知类型忽略策略向后兼容。
 
     执行链（2026-09-25 修复"agent 链失效"；2026-09-27 C1 加 L1 路由与 viz）：
     ① 输入侧内容安全（确定性规则，命中即拒答、不调模型）；
@@ -163,9 +170,16 @@ async def api_send_message(
     async def event_stream():
         assistant_content = ""
         assistant_viz: list[dict[str, Any]] | None = None
+        # #21（2026-10-22）：这条回复的**结构化依据**。工作流自己填（它清楚查了哪些行），
+        # agent 路径按"真的调用过的工具"填（见 on_tool_end）。空 → 落库 NULL。
+        assistant_sources: list[dict[str, Any]] = []
         # 落库的 model_used：工作流答的会写成 "workflow:<名字>"，管理端一眼能分辨
         model_used: str | None = gateway.current_model
         message_id: int | None = None
+        # #16（2026-10-22）：本条回复累计消耗的 token。由 agent 节点的 `usage_sink`
+        # 填充（见 `nodes._record_usage`），这里只负责消费与落库。
+        # L1 工作流与安全拒答都是 0 token —— 它们天然保持 0，是**真实**的 0。
+        usage_sink: list[TokenUsage] = []
 
         async def save_assistant() -> str:
             """落库助手消息并返回 done 事件（流式结束后才有完整内容）。"""
@@ -175,9 +189,10 @@ async def api_send_message(
                 session_id,
                 "assistant",
                 assistant_content,
-                tokens_used=0,
+                tokens_used=sum(item.total_tokens for item in usage_sink),
                 model_used=model_used,
                 viz=assistant_viz,
+                sources=normalise_sources(assistant_sources),
             )
             message_id = assistant_msg.id
             await db.commit()
@@ -186,6 +201,19 @@ async def api_send_message(
             )
 
         try:
+            # P1-7：知识库为空时下发结构化 notice，别指望模型自己写"以下为通用建议"
+            try:
+                if await knowledge_count(db) == 0:
+                    yield _sse(
+                        {
+                            "type": "notice",
+                            "level": "warn",
+                            "text": "知识库暂无相关条目，以下为通用建议，请勿作为事实依据。",
+                        }
+                    )
+            except Exception as exc:  # noqa: BLE001 - 提示失败不能影响主流程
+                logger.warning("Chat knowledge count failed | session_id={} | error={}", session_id, exc)
+
             # ── ① 输入侧内容安全：命中即拒答（不把违规诉求喂给模型）──────────────
             safety = check_content(data.content)
             if not safety.is_safe:
@@ -209,6 +237,7 @@ async def api_send_message(
                 )
                 assistant_content = result.text
                 assistant_viz = normalise_viz(result.viz) or None
+                assistant_sources = list(result.sources)
                 model_used = f"workflow:{decision.workflow}"
                 logger.info(
                     "Chat L1 命中工作流（0 token，未调模型）| session_id={} | rule={} | workflow={} | viz={}",
@@ -239,6 +268,8 @@ async def api_send_message(
                         "user_id": current_user.id,
                         "db": db,
                         "viz_sink": viz_sink,
+                        # #16：agent 节点每调用一次模型就往这里追加一份用量
+                        "usage_sink": usage_sink,
                     },
                     # 步数上限：防 ReAct 反复调工具烧 token
                     "recursion_limit": settings_obj.chat_agent_recursion_limit,
@@ -253,6 +284,12 @@ async def api_send_message(
 
                 initial_state: AgentState = {"messages": messages_for_llm, "next": "tools"}
 
+                # agent 节点现在会重试（#11）：一次 LLM 调用**中途**失败后重放，
+                # 第二次的 token 会再追加一遍 → 落库出现重复正文。这里跟踪"未收尾的
+                # 调用"，识别到重试就把半截输出截掉（只能修正落库内容，已下发的 token
+                # 撤不回来 —— 所以重试策略本身只覆盖"没产出 token"的失败）。
+                attempt = AttemptTracker()
+
                 async for event in agent.astream_events(
                     initial_state, config=config, version="v2"
                 ):
@@ -262,7 +299,22 @@ async def api_send_message(
                     # token 与 tool 全被丢弃（线上表现：回答里只剩追加的免责声明）。
                     kind = event.get("event", "")
 
-                    if kind == "on_chat_model_stream":
+                    if kind == "on_chat_model_start":
+                        cut = attempt.begin(len(assistant_content))
+                        if cut is not None:
+                            dropped = len(assistant_content) - cut
+                            if dropped:
+                                logger.warning(
+                                    "Agent LLM 调用重试，丢弃半截输出 | session_id={} | dropped_chars={}",
+                                    session_id,
+                                    dropped,
+                                )
+                            assistant_content = assistant_content[:cut]
+
+                    elif kind == "on_chat_model_end":
+                        attempt.end()
+
+                    elif kind == "on_chat_model_stream":
                         chunk = event.get("data", {}).get("chunk", {})
                         content = chunk.get("content", "") if isinstance(chunk, dict) else ""
                         if not content and hasattr(chunk, "content"):
@@ -280,6 +332,9 @@ async def api_send_message(
                             tool_name,
                             session_id,
                         )
+                        # #21：只有"真的执行完"的工具才算依据（start 可能失败）
+                        if kind == "on_tool_end":
+                            assistant_sources.append(tool_source(tool_name))
                         yield _sse({"type": "tool", "phase": phase, "name": tool_name})
 
                 # 工具产出的图（P5）：跑完 agent 再下发 —— 与 L1 分支同一套载荷与落库口径

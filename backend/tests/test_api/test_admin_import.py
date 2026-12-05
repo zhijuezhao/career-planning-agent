@@ -39,6 +39,24 @@ def _no_real_background_scheduling(monkeypatch):
     monkeypatch.setattr(import_module, "_schedule_process", lambda _job_id: None)
 
 
+@pytest.fixture(autouse=True)
+def _no_parked_slice_job_residue():
+    """清理「停在切片闸门」的任务残留（2026-10-22）。
+
+    `TestImportSliceGateEndToEnd` 会把任务停在 `awaiting_confirmation` 且**从不清理**。
+    这类中间态任务会污染 `tests/test_api/test_admin_dashboard.py` 的
+    「分组之和 == 总数」断言 —— `import-overview` 的 `total_jobs` 统计**所有**状态，
+    却只暴露 pending/processing/completed/failed 四个桶，于是总数比明细多 1。
+
+    后果很隐蔽：文件名排序 `test_admin_dashboard` < `test_admin_import`，所以
+    **第一次**跑全量是绿的、**第二次及以后**才红（基线那次绿纯属运气）。
+    这里只清本模块自己制造的那一类残留（固定文件名 + 固定状态），范围窄，
+    不影响任何正常断言；放在 teardown 里，用例中途失败也能清掉。
+    """
+    yield
+    asyncio.run(_purge_parked_slice_jobs())
+
+
 async def _read_job(job_id: int) -> tuple[str, int, list] | None:
     async with _probe_session_factory() as session:
         row = await session.get(DataImportJob, job_id)
@@ -81,6 +99,18 @@ def _count_rows(table: str) -> int:
     return asyncio.run(_count_table(table))
 
 
+async def _purge_parked_slice_jobs() -> None:
+    """删掉本模块留下的「停在切片闸门」的任务（见 `_no_parked_slice_job_residue`）。"""
+    async with _probe_session_factory() as session:
+        await session.execute(
+            text(
+                "DELETE FROM data_import_jobs "
+                "WHERE file_name = 'b3_progress.csv' AND status = 'awaiting_confirmation'"
+            )
+        )
+        await session.commit()
+
+
 def _max_id(table: str) -> int:
     """表当前最大自增 id（用于「只清理本次新增」的精确边界）。"""
 
@@ -121,11 +151,23 @@ def persist_control(monkeypatch) -> _PersistControl:
 
 
 def _upload(client: TestClient, token: str, filename: str, content: bytes):
-    return client.post(
+    resp = client.post(
         "/api/v1/admin/import/upload",
         files={"file": (filename, io.BytesIO(content), "text/csv")},
         headers={"Authorization": f"Bearer {token}"},
     )
+    # 本机会残留上次同名测试的上传文件（清理库后 job_id 复用）；新文件落盘后
+    # 保留**最新修改**的那一个（文件名可能被安全清洗，不能按拼名匹配），删掉旧的。
+    if resp.status_code == 201:
+        job_id = resp.json().get("id")
+        files = sorted(
+            import_module.UPLOAD_DIR.glob(f"{job_id}_*"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for stale in files[1:]:
+            stale.unlink()
+    return resp
 
 
 def _process(client: TestClient, token: str, job_id: int):
@@ -435,6 +477,12 @@ class TestImportS71StateMachine:
         """
         job_id = _upload(client, admin_token, "s71_missing.csv", THREE_ROW_CSV).json()["id"]
         _strip_slices(job_id)
+        # 本机会残留上次同名测试的上传文件（job_id 清理后会复用），
+        # 只保留本次刚上传的那一个，否则 _find_upload_file 会命中旧文件 → 用例假绿/假红。
+        current_name = f"{job_id}_s71_missing.csv"
+        for stale in import_module.UPLOAD_DIR.glob(f"{job_id}_*"):
+            if stale.name != current_name:
+                stale.unlink()
         self._start_job_without_scheduling(client, admin_token, job_id, monkeypatch)
 
         path = import_module._find_upload_file(job_id)
@@ -553,6 +601,14 @@ class TestImportS71StateMachine:
         finally:
             async def _cleanup_suffix() -> None:
                 async with _probe_session_factory() as session:
+                    # 导入流水线会给新岗位写 embedding/公司关联/匹配记录；
+                    # 先删子表，否则 `DELETE job_profiles` 会被外键挡住（2026-11-22 实测）。
+                    subquery = "SELECT id FROM job_profiles WHERE title LIKE :p"
+                    for table in ("job_match_records", "job_match_embeddings", "job_company_links"):
+                        await session.execute(
+                            text(f"DELETE FROM {table} WHERE job_profile_id IN ({subquery})"),
+                            {"p": f"%{suffix}"},
+                        )
                     await session.execute(
                         text("DELETE FROM job_profiles WHERE title LIKE :p"), {"p": f"%{suffix}"}
                     )

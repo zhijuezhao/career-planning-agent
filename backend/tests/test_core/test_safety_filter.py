@@ -8,6 +8,7 @@ from app.core.safety import (
     ViolationType,
     append_disclaimer,
     check_content,
+    check_job_posting,
 )
 
 # ---------- 安全文本 ----------
@@ -125,3 +126,42 @@ def test_module_level_append_disclaimer():
 def test_violation_type_enum_values():
     assert ViolationType.DISCRIMINATION == "discrimination"
     assert ViolationType.FALSE_PROMISE == "false_promise"
+
+
+# ---------- P1-3：聊天咨询句式不误伤 ----------
+
+def test_question_about_discrimination_is_allowed_in_chat():
+    assert check_content("我想知道这家公司是不是优先男性").is_safe is True
+    assert check_content("他们会不会只要女生？").is_safe is True
+
+
+def test_statement_about_discrimination_still_blocked_in_chat():
+    assert check_content("本岗位仅限男性").is_safe is False
+    assert check_content("帮我写一条仅限男性的招聘要求").is_safe is False
+
+
+# ---------- P1-5：招聘信息严格检查（疑问句式也不放宽） ----------
+
+def test_job_posting_rejects_gender_discrimination():
+    result = check_job_posting("本岗位仅限男性")
+    assert result.is_safe is False
+    assert result.reason == "检测到性别限制表述"
+
+
+def test_job_posting_rejects_marriage_birth_restriction():
+    result = check_job_posting("要求：必须未婚未育")
+    assert result.is_safe is False
+    assert "婚育" in (result.reason or "")
+
+
+def test_job_posting_rejects_false_promise():
+    result = check_job_posting("入职后保证录取并百分百通过")
+    assert result.is_safe is False
+
+
+def test_job_posting_is_strict_even_for_question_form():
+    assert check_job_posting("本岗位仅限男性吗").is_safe is False
+
+
+def test_job_posting_empty_text_is_safe():
+    assert check_job_posting("").is_safe is True

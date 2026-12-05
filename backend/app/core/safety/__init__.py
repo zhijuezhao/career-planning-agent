@@ -7,6 +7,7 @@ from app.core.safety.filter import (
     ViolationType,
     append_disclaimer,
     check_content,
+    check_job_posting,
 )
 
 __all__ = [
@@ -16,4 +17,5 @@ __all__ = [
     "ViolationType",
     "append_disclaimer",
     "check_content",
+    "check_job_posting",
 ]

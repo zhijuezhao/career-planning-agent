@@ -1,6 +1,8 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from app.config import get_settings
+from app.core.rag import retriever
 from app.core.rag.embeddings import aembed_query, aembed_texts
 from app.core.rag.retriever import search_knowledge
 from app.domain.models.vector import CareerKnowledge
@@ -144,3 +146,94 @@ async def test_search_max_distance_filters_far_rows():
         assert far_title not in titles
     finally:
         await cleanup_knowledge_rows()
+
+
+@pytest.mark.asyncio
+async def test_embedding_failure_degrades_to_keyword():
+    """P0-2：embedding 抛错时不能 500，应降级关键词并标记 diagnostics。"""
+    diagnostics: dict = {}
+    fake_keyword_hits = [{"id": 1, "title": "t", "content": "c", "source": "keyword"}]
+    with patch(
+        "app.core.rag.retriever.aembed_query",
+        AsyncMock(side_effect=RuntimeError("embedding quota exhausted")),
+    ), patch(
+        "app.core.rag.retriever._keyword_search_in_session",
+        AsyncMock(return_value=fake_keyword_hits),
+    ):
+        async with test_session_factory() as session:
+            hits = await search_knowledge(
+                "前端开发", session=session, diagnostics=diagnostics
+            )
+
+    assert hits == fake_keyword_hits
+    assert diagnostics["degraded"] is True
+    assert diagnostics["fallback"] is True
+
+
+@pytest.mark.asyncio
+async def test_search_knowledge_clamps_top_k():
+    """P2-9：直接调用 top_k=10000 也必须夹到 50。"""
+    captured: dict = {}
+
+    async def _fake_vector(session, query, vector, top_k, category, max_distance):
+        captured["top_k"] = top_k
+        return []
+
+    with patch(
+        "app.core.rag.retriever.aembed_query", AsyncMock(return_value=[0.1] * 1024)
+    ), patch("app.core.rag.retriever._retriever_mode", return_value="vector"), patch(
+        "app.core.rag.retriever._vector_search", side_effect=_fake_vector
+    ):
+        async with test_session_factory() as session:
+            await search_knowledge("前端", top_k=10000, session=session)
+
+    assert captured["top_k"] == 50
+
+
+@pytest.mark.asyncio
+async def test_embedding_timeout_degrades_and_returns_fast(monkeypatch):
+    """降级必须有超时：embedding 慢时不能把关键词路径一起拖死。"""
+    import asyncio
+
+    async def _slow_embed(_query):
+        await asyncio.sleep(1.0)
+        return [0.1] * 1024
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "rag_embedding_timeout_seconds", 0.05)
+    monkeypatch.setattr(settings, "rag_embedding_failure_threshold", 99)
+    monkeypatch.setattr(retriever, "_embedding_failures", 0)
+    monkeypatch.setattr(retriever, "_embedding_open_until", 0.0)
+    diagnostics: dict = {}
+
+    with patch("app.core.rag.retriever.aembed_query", side_effect=_slow_embed), patch(
+        "app.core.rag.retriever._keyword_search_in_session", AsyncMock(return_value=[])
+    ):
+        async with test_session_factory() as session:
+            hits = await search_knowledge("前端", session=session, diagnostics=diagnostics)
+
+    assert hits == []
+    assert diagnostics["degraded"] is True
+    assert diagnostics["degraded_reason"] == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_embedding_circuit_breaker_skips_provider(monkeypatch):
+    """连续失败达到阈值后，冷却期内不再调用 embedding。"""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "rag_embedding_failure_threshold", 1)
+    monkeypatch.setattr(settings, "rag_embedding_cooldown_seconds", 60.0)
+    monkeypatch.setattr(retriever, "_embedding_failures", 0)
+    monkeypatch.setattr(retriever, "_embedding_open_until", 0.0)
+    embed = AsyncMock(side_effect=RuntimeError("provider down"))
+
+    with patch("app.core.rag.retriever.aembed_query", embed), patch(
+        "app.core.rag.retriever._keyword_search_in_session", AsyncMock(return_value=[])
+    ):
+        async with test_session_factory() as session:
+            await search_knowledge("第一次", session=session)
+            diagnostics: dict = {}
+            await search_knowledge("第二次", session=session, diagnostics=diagnostics)
+
+    assert embed.await_count == 1
+    assert diagnostics["degraded_reason"] == "circuit_open"

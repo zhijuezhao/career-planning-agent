@@ -1,4 +1,5 @@
-from unittest.mock import MagicMock, patch
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -11,10 +12,23 @@ from app.domain.services.chat_service import (
     list_chat_sessions,
     save_chat_message,
 )
+from app.infrastructure.database import async_session_factory
 from app.main import app
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 
 client = TestClient(app)
+
+
+def _tokens_used(message_id: int) -> int:
+    """读一条 chat_message 的 tokens_used（#16：从恒 0 改为真值的验证点）。"""
+
+    async def _run() -> int:
+        async with async_session_factory() as session:
+            row = await session.get(ChatMessage, message_id)
+            return int(row.tokens_used or 0)
+
+    return asyncio.run(_run())
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -202,6 +216,15 @@ class TestChatAPI:
         assert "items" in data
         assert len(data["items"]) >= 1
 
+    def test_list_sessions_rejects_negative_skip(self, auth_setup):
+        """边界：skip=-1 必须在入口被拦成 422，不能漏到 SQL 变成负 OFFSET。"""
+        resp = client.get(
+            "/api/v1/chat/sessions",
+            params={"skip": -1},
+            headers={"Authorization": f"Bearer {auth_setup['token']}"},
+        )
+        assert resp.status_code == 422
+
     def test_get_session(self, auth_setup):
         sid = getattr(pytest, "chat_session_id", None)
         if not sid:
@@ -294,7 +317,8 @@ class TestChatAPI:
         mock_gateway.current_model = "deepseek"
 
         with patch("app.api.v1.chat.get_llm_gateway", return_value=mock_gateway), \
-             patch("app.api.v1.chat.compile_agent", return_value=mock_agent):
+             patch("app.api.v1.chat.compile_agent", return_value=mock_agent), \
+             patch("app.api.v1.chat.knowledge_count", AsyncMock(return_value=0)):
             resp = client.post(
                 f"/api/v1/chat/sessions/{sid}/messages",
                 json={"content": "你好"},
@@ -313,10 +337,12 @@ class TestChatAPI:
 
         token_events = [e for e in events if e["type"] == "token"]
         done_events = [e for e in events if e["type"] == "done"]
+        notice_events = [e for e in events if e["type"] == "notice"]
 
         assert len(token_events) >= 1
         assert len(done_events) == 1
         assert done_events[0]["session_id"] == sid
+        assert notice_events and notice_events[0]["level"] == "warn"
 
         resp2 = client.get(
             f"/api/v1/chat/sessions/{sid}",
@@ -325,6 +351,192 @@ class TestChatAPI:
         messages = resp2.json()["messages"]
         assistant_msgs = [m for m in messages if m["role"] == "assistant"]
         assert len(assistant_msgs) >= 1
+
+    def test_send_message_retry_drops_partial_output(self, auth_setup):
+        """#11：agent 节点重试时，半截流式输出**不能**被拼进落库正文。
+
+        真实链路里 ``AttemptTracker`` 靠 ``on_chat_model_start`` / ``_end`` 识别重试：
+        一次调用没等到 ``end`` 就来了下一次 ``start``，说明是重试 → 截回起点。
+        这里用假事件流复现「流出半截 → 连接断 → 重放成功」。
+        """
+        sid = self._new_session(auth_setup, "重试截断测试")
+
+        async def mock_astream_events(*args, **kwargs):
+            yield {"event": "on_chat_model_start", "data": {}}
+            yield {"event": "on_chat_model_stream", "data": {"chunk": {"content": "半截"}}}
+            # ← 这里没有 on_chat_model_end：连接中断，LangGraph 重放了这一节点
+            yield {"event": "on_chat_model_start", "data": {}}
+            yield {"event": "on_chat_model_stream", "data": {"chunk": {"content": "完整回答"}}}
+            yield {"event": "on_chat_model_end", "data": {}}
+
+        mock_agent = MagicMock()
+        mock_agent.astream_events = mock_astream_events
+
+        mock_llm = MagicMock()
+        mock_llm.bind_tools.return_value = MagicMock()
+
+        mock_gateway = MagicMock()
+        mock_gateway.get_model.return_value = mock_llm
+        mock_gateway.current_model = "deepseek"
+
+        with patch("app.api.v1.chat.get_llm_gateway", return_value=mock_gateway), \
+             patch("app.api.v1.chat.compile_agent", return_value=mock_agent):
+            resp = client.post(
+                f"/api/v1/chat/sessions/{sid}/messages",
+                json={"content": "你好"},
+                headers={"Authorization": f"Bearer {auth_setup['token']}"},
+            )
+
+        assert resp.status_code == 200
+
+        saved = client.get(
+            f"/api/v1/chat/sessions/{sid}",
+            headers={"Authorization": f"Bearer {auth_setup['token']}"},
+        ).json()["messages"]
+        assistant = [m for m in saved if m["role"] == "assistant"][-1]
+
+        assert "完整回答" in assistant["content"]
+        assert "半截" not in assistant["content"], "重试前的半截输出被拼进了落库正文"
+
+    def test_send_message_records_real_token_usage(self, auth_setup):
+        """#16：agent 真的调了模型 → `tokens_used` 必须是真实值（此前恒为 0）。
+
+        这里**不** patch `compile_agent`：让真实图跑起来，只把网关换成一个返回
+        带 `usage_metadata` 的 `AIMessage` 的假模型，验证
+        `call_model → usage_sink → chat.py → save_chat_message` 这条链是通的。
+        """
+        sid = self._new_session(auth_setup, "token计量测试")
+
+        class _FakeUsageLLM:
+            def bind_tools(self, tools):
+                return self
+
+            async def ainvoke(self, messages, **kwargs):
+                return AIMessage(
+                    content="这是一段回答。",
+                    tool_calls=[],
+                    usage_metadata={
+                        "input_tokens": 120,
+                        "output_tokens": 30,
+                        "total_tokens": 150,
+                    },
+                )
+
+        mock_gateway = MagicMock()
+        mock_gateway.get_model.return_value = _FakeUsageLLM()
+        mock_gateway.current_model = "deepseek"
+
+        with patch("app.api.v1.chat.get_llm_gateway", return_value=mock_gateway):
+            resp = client.post(
+                f"/api/v1/chat/sessions/{sid}/messages",
+                json={"content": "你好"},
+                headers={"Authorization": f"Bearer {auth_setup['token']}"},
+            )
+
+        assert resp.status_code == 200
+        done = [e for e in self._events(resp) if e["type"] == "done"]
+        assert len(done) == 1
+        assert _tokens_used(done[0]["message_id"]) == 150
+
+    def test_l1_workflow_records_zero_tokens(self, auth_setup, ensure_some_jobs):
+        """L1 工作流**真的**是 0 token —— 落库的 0 必须是事实，不是没统计。"""
+        sid = self._new_session(auth_setup, "工作流token测试")
+
+        resp = client.post(
+            f"/api/v1/chat/sessions/{sid}/messages",
+            json={"content": "岗位列表"},
+            headers={"Authorization": f"Bearer {auth_setup['token']}"},
+        )
+
+        assert resp.status_code == 200
+        done = [e for e in self._events(resp) if e["type"] == "done"]
+        assert _tokens_used(done[0]["message_id"]) == 0
+
+    # ── #21 引用溯源（2026-10-22）─────────────────────────────────────────────
+
+    def test_l1_workflow_message_carries_job_sources(self, auth_setup, ensure_some_jobs):
+        """L1 岗位列表 → 每条列出的岗位都成为落库依据，并能从会话接口读回来。"""
+        sid = self._new_session(auth_setup, "溯源测试")
+
+        resp = client.post(
+            f"/api/v1/chat/sessions/{sid}/messages",
+            json={"content": "岗位列表"},
+            headers={"Authorization": f"Bearer {auth_setup['token']}"},
+        )
+        assert resp.status_code == 200
+
+        detail = client.get(
+            f"/api/v1/chat/sessions/{sid}",
+            headers={"Authorization": f"Bearer {auth_setup['token']}"},
+        ).json()
+        assistant = [m for m in detail["messages"] if m["role"] == "assistant"][-1]
+
+        assert assistant["sources"], "工作流回答必须带溯源信息"
+        assert all(item["kind"] == "job" for item in assistant["sources"])
+        assert all(item["id"] > 0 for item in assistant["sources"])
+        # 与下发的表格行数一一对应
+        assert len(assistant["sources"]) == len(assistant["viz"][0]["rows"])
+
+    def test_agent_message_records_called_tools_as_sources(self, auth_setup):
+        """agent 路径说不清具体行，但必须说清"用了哪些工具"。"""
+        sid = self._new_session(auth_setup, "工具溯源测试")
+
+        async def mock_astream_events(*args, **kwargs):
+            yield {"event": "on_chat_model_start", "data": {}}
+            yield {"event": "on_tool_start", "name": "job_search", "data": {}}
+            yield {"event": "on_tool_end", "name": "job_search", "data": {}}
+            yield {"event": "on_tool_end", "name": "user_snapshot", "data": {}}
+            yield {"event": "on_chat_model_stream", "data": {"chunk": {"content": "结论"}}}
+            yield {"event": "on_chat_model_end", "data": {}}
+
+        mock_agent = MagicMock()
+        mock_agent.astream_events = mock_astream_events
+
+        mock_llm = MagicMock()
+        mock_llm.bind_tools.return_value = MagicMock()
+        mock_gateway = MagicMock()
+        mock_gateway.get_model.return_value = mock_llm
+        mock_gateway.current_model = "deepseek"
+
+        with patch("app.api.v1.chat.get_llm_gateway", return_value=mock_gateway), \
+             patch("app.api.v1.chat.compile_agent", return_value=mock_agent):
+            resp = client.post(
+                f"/api/v1/chat/sessions/{sid}/messages",
+                json={"content": "帮我看看适合什么岗位"},
+                headers={"Authorization": f"Bearer {auth_setup['token']}"},
+            )
+        assert resp.status_code == 200
+
+        detail = client.get(
+            f"/api/v1/chat/sessions/{sid}",
+            headers={"Authorization": f"Bearer {auth_setup['token']}"},
+        ).json()
+        assistant = [m for m in detail["messages"] if m["role"] == "assistant"][-1]
+
+        # 只有 on_tool_end 才算依据（on_tool_start 可能失败），且保序
+        assert assistant["sources"] == [
+            {"kind": "tool", "name": "job_search"},
+            {"kind": "tool", "name": "user_snapshot"},
+        ]
+
+    def test_legacy_message_without_sources_is_served_as_null(self, auth_setup):
+        """老数据 sources 为 NULL —— 接口必须照常返回，不能 500。"""
+        sid = self._new_session(auth_setup, "老数据兼容测试")
+
+        async def _seed() -> None:
+            async with async_session_factory() as session:
+                await save_chat_message(session, sid, "assistant", "旧回答")
+                await session.commit()
+
+        asyncio.run(_seed())
+
+        detail = client.get(
+            f"/api/v1/chat/sessions/{sid}",
+            headers={"Authorization": f"Bearer {auth_setup['token']}"},
+        )
+        assert detail.status_code == 200
+        assistant = [m for m in detail.json()["messages"] if m["role"] == "assistant"][-1]
+        assert assistant["sources"] is None
 
     # ── agent 链（2026-09-25 修复：恢复 ReAct + 安全闸门 + 工具事件）─────────────
 

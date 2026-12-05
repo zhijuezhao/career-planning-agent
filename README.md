@@ -5,7 +5,7 @@
 [![Python](https://img.shields.io/badge/Python-3.12-blue)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.141-green)](https://fastapi.tiangolo.com)
 [![Vue.js](https://img.shields.io/badge/Vue.js-3-42b883)](https://vuejs.org)
-[![Tests](https://img.shields.io/badge/Tests-621_passed-brightgreen)]()
+[![Tests](https://img.shields.io/badge/Tests-1603_passed-brightgreen)]()
 [![Coverage](https://img.shields.io/badge/Coverage-78%25-brightgreen)]()
 [![License](https://img.shields.io/badge/License-MIT-yellow)]()
 
@@ -109,8 +109,11 @@ docker compose up -d
 # 4. 访问
 # 学生端: http://localhost
 # 管理端: http://localhost/admin/
-# API 文档: http://localhost/docs
+# API 文档: http://localhost/docs (仅 development)
 ```
+
+> `docker compose up -d` 实际启动 **6 个容器**：`nginx`、`backend`、`postgres`、`redis`、
+> `student_frontend`（学生端静态站）、`admin_frontend`（管理端静态站）。
 
 ### 方式二：本地开发
 
@@ -168,10 +171,12 @@ python -m pytest tests/ -v
 python -m pytest tests/ --cov=app --cov-report=html
 ```
 
-**测试统计**：
-- 总测试数：621
-- 覆盖率：78%
-- 测试文件：58
+**测试统计**（2026-12-05 实测，`cd backend && python -m pytest -q`）：
+- 结果：**2343 passed / 128 skipped / 0 failed**（合计 2471，约 5 分 51 秒，需本地 Postgres + pgvector）
+- 测试文件：见 `backend/tests/`
+- 覆盖率：78%（历史数字，本次未重新测量）
+
+> 以 `pytest --collect-only -q` 的收集数为准；历史上的 "621 个测试" 是过期数字，已作废。
 
 ---
 

@@ -4,9 +4,11 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.rag.embeddings import aembed_texts
+from app.core.rag.text import build_search_text
 from app.domain.models.vector import CareerKnowledge
 
 
@@ -73,18 +75,26 @@ async def _index_in_session(
         vectors = await aembed_texts(texts)
 
         rows = [
-            CareerKnowledge(
-                title=item.title,
-                content=item.content,
-                category=item.category,
-                embedding=vector,
-                metadata_=item.metadata,
-            )
+            {
+                "title": item.title,
+                "content": item.content,
+                "category": item.category,
+                "embedding": vector,
+                "metadata": item.metadata,
+                # #19：中文关键词检索靠这一列（tsv 是数据库生成列，不用也不该手写）
+                "search_text": build_search_text(item.title, item.content),
+            }
             for item, vector in zip(batch, vectors, strict=True)
         ]
-        session.add_all(rows)
+        # P2-3：唯一索引 + ON CONFLICT，防止并发导入重复标题
+        stmt = (
+            pg_insert(CareerKnowledge.__table__)
+            .values(rows)
+            .on_conflict_do_nothing(index_elements=["title"])
+        )
+        result = await session.execute(stmt)
         await session.flush()
-        indexed += len(rows)
+        indexed += int(result.rowcount or 0)
         logger.info(
             "Indexed batch | start={} | size={} | total_indexed={}",
             i,

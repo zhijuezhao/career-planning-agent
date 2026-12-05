@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings
@@ -31,6 +32,36 @@ class Settings(BaseSettings):
     jwt_secret_key: str = "change-me-to-a-random-secret-key-in-production"
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 1440
+
+    # ── RAG 检索（#19，2026-10-22）─────────────────────────────────────────────
+    #: ``hybrid``（默认：向量 + 中文关键词）或 ``vector``（历史纯向量行为）。
+    #: 关键词路依赖 `career_knowledge.search_text`（jieba 分词后写入），
+    #: 未回填时 tsv 为空 → 混合检索自动退化为纯向量，不会报错。
+    retriever_mode: str = "hybrid"
+    #: 混合检索的两路权重（各自 min-max 归一后再加权；两者不必相加等于 1，但建议如此）
+    hybrid_vector_weight: float = 0.7
+    hybrid_keyword_weight: float = 0.3
+    #: 绝对相似度门槛（P1-1）：混合检索里 1 - cosine_distance < 该值的向量候选直接丢弃。
+    #: 设为 0 可关闭（纯 min-max 模式）；默认 0.55 防止"绝对差异被 min-max 放大"。
+    hybrid_min_similarity: float = 0.55
+    #: 融合算法：rrf（默认，只看排名，抗量纲差异）或 weighted（旧的 min-max 加权，回滚用）
+    retriever_fusion: str = "rrf"
+    #: RRF 常数（常用 60）：score = Σ weight / (k + rank)
+    rrf_k: int = 60
+    #: embedding 超时（秒）：超时立即走关键词，不让降级路径比正常路径还慢
+    rag_embedding_timeout_seconds: float = 3.0
+    #: 连续失败 N 次后打开熔断，冷却期内直接跳过 embedding
+    rag_embedding_failure_threshold: int = 3
+    rag_embedding_cooldown_seconds: float = 60.0
+
+    # ── LLM 供应商密钥的加密密钥（#7，2026-10-22）───────────────────────────────
+    # 独立于 `jwt_secret_key`：此前两者共用同一个 seed，**轮换 JWT 会把 3 个供应商
+    # 密钥一起打成解不开**（真实发生过，只能让管理员逐个重新保存）。
+    # * 留空 = 回落到 `jwt_secret_key` 派生（与历史行为一致，老密文立刻可解）；
+    # * 配了就优先用它，之后轮换 JWT 不再影响供应商密钥；
+    # * 解密时主密钥与历史密钥都会尝试，所以"先上线解耦、后轮换 JWT"不会丢数据。
+    # 生成建议：`openssl rand -hex 32`（与 JWT_SECRET_KEY 用**不同**的值）。
+    secrets_encryption_key: str = ""
 
     # LLM - DeepSeek
     deepseek_api_key: str = ""
@@ -80,12 +111,52 @@ class Settings(BaseSettings):
 
     # Resume parsing
     resume_max_text_chars: int = 15000
+    #: 最多读多少页（2026-10-26 审计 F）：畸形/超长 PDF 不该长期占用 worker。
+    #: 超出部分**丢弃并记 warn**，不报错 —— 简历超过 30 页基本是附件/作品集，
+    #: 前 30 页足够画像，直接拒绝反而伤正常用户。
+    resume_max_pages: int = 30
+    #: 抽文本超时（秒）。pdfplumber 是同步库，超时只能"放弃等结果"（线程仍在跑完），
+    #: 但接口能及时返回，不把整个请求拖死。
+    resume_extract_timeout_seconds: float = 60.0
+    #: 解析（LLM）超时（秒）。split 模式 = 1 次抽取 + 6 维**并发**打分；
+    #: 单维 LLM 超时 60s 且会重试一次，实测大文件整体可超 150s（S13）。
+    #: 因此上调到 300s；前端 `uploadResumeForParse` 设为 330s，始终大于这里。
+    resume_parse_timeout_seconds: float = 300.0
+    #: 上传限流（审计 I）：每用户每窗口允许的次数。空文本/坏文件也计数 ——
+    #: 刷接口本来就是靠"失败也计数"挡住的。
+    resume_upload_rate_limit: int = 10
+    resume_upload_rate_window_seconds: float = 60.0
+    #: 解析打分模式（C 方案，2026-11-18）：
+    #: - `split`（默认）：抽取 1 次 + 逐维打分 6 次 → 证据可溯源、单维失败隔离；
+    #: - `single`（回滚通道）：现状单次调用（五层+六维同出），无证据字段。
+    #: 切换只需改 env `RESUME_SCORING_MODE`，无需回滚代码。
+    resume_scoring_mode: str = "split"
     resume_llm_model: str | None = None
 
     # Chat agent（ReAct 循环）
     # 步数上限：LangGraph 的 recursion_limit。ReAct 每轮 = 模型调用 + 工具执行，
     # 太小会截断"多步查证"类问题，太大则可能反复调工具烧 token → 默认 12 步。
     chat_agent_recursion_limit: int = 12
+
+    #: 推理策略（#12，2026-10-22）：目前只有 ``react``。
+    #: 走 `core/agent/strategies/` 的注册表解析（学 Dify AgentStrategy 可插拔）；
+    #: 写错名字会**直接抛**而不是静默回退 —— 否则"配置没生效"查不出来。
+    agent_strategy: str = "react"
+
+    # ── Agent 节点韧性（#11，2026-10-22）────────────────────────────────────────
+    # 只对 **agent（LLM 调用）节点**应用重试；**tools 节点刻意不重试** ——
+    # `generate_career_report` 会写 `report_records` 并生成 Word 文件，重试等于
+    # 产出重复记录 + 重复文件，比"失败一次让学生重发"更糟。见 `langgraph_agent.py`。
+    #
+    # `max_attempts` **含首次**（3 = 首次 + 重试 2 次）；设 1 = 关闭重试。
+    agent_retry_max_attempts: int = 3
+    #: 首次重试前的等待秒数（后续按 RetryPolicy 的 backoff_factor 递增）
+    agent_retry_initial_interval: float = 1.0
+    #: agent 节点单次超时（秒）。**0 = 不设超时**（默认）。
+    #: 为什么默认关：deepseek 的长回答 + 工具链可能超过 30s，本项目已经踩过
+    #: "前端 30s 超时 < 后端同步解析 35–40s" 的坑（git f46a47f）。需要时用
+    #: env `AGENT_CALL_MODEL_TIMEOUT=120` 之类显式打开，而不是给个拍脑袋的默认值。
+    agent_call_model_timeout: float = 0.0
 
     # 单次导入行数上限（原 `_import_runner.IMPORT_MAX_ROWS` 硬编码 50）。
     # 流水线每行 3 次 LLM（质检/提取/画像）→ 上限就是"误点一次最多烧多少额度"的闸门。
@@ -110,6 +181,12 @@ class Settings(BaseSettings):
     # 关闭后仍可用 `scripts/rerun_aggregate.py` 事后补跑。
     import_aggregate_enabled: bool = True
 
+    # ── 岗位入库内容合规（2026-12-01）────────────────────────────────────────────
+    # 默认开启：岗位 JD 写入前按 `core/safety/filter.check_job_posting` 检查，
+    # 命中性别/地域/婚育歧视或虚假承诺则拒绝入库。
+    # 设为 false 时跳过检查，仅用于紧急回滚（违规 JD 会重新入库）。
+    job_posting_guard_enabled: bool = True
+
     # ── B5 技能维度（2026-10-03 用户拍板「A+B」）──────────────────────────────────
     # A：把 `key_skills` 拼进**岗位向量**（`job_matcher.build_job_text`）→ 负责召回；
     # B：单独算「学生技能 ∩ 岗位核心技能」命中率 → 负责可解释。
@@ -117,6 +194,13 @@ class Settings(BaseSettings):
     # 而不是加第三项再归一化 —— 后者会改变既有的 0.4/0.6 比例、让历史分数不可比。
     # 设 0 = 只把命中情况写进 analysis、不计入总分（`w=0` 时与改动前逐字一致）。
     matching_skill_weight: float = 0.15
+
+    # ── 量程严格模式（2026-10-25 十分制）────────────────────────────────────────
+    # 学生快照与岗位画像的 `rubric_version` 不一致 = **两套量程混算**（旧 1–5 vs 新 1–10），
+    # 比值会被系统性扭曲（旧画像 1.5–9.5 撞新画像 1–10），所以默认**直接拒绝**，
+    # 并提示用户重建画像（设计稿 §6 / 评审 R2）。
+    # 关掉时只标注 `analysis.scale_mismatch`，不拦匹配 —— 留给"临时救急"用。
+    matching_strict_scale: bool = True
 
     # ── Link Enrich（B3-1，零 LLM）：表格里的链接字段 → 抓取 → 结构化提取 → 合并 ──
     # 总开关默认 **false**（主计划 §4.5）：先让代码上线但不出网，验证后再打开。
@@ -202,10 +286,34 @@ class Settings(BaseSettings):
         return self.app_env == "development"
 
     @property
+    def jwt_secret_fingerprint(self) -> str:
+        """密钥指纹（8 位 sha256）：启动日志用它核对"这次跑的是哪把钥匙"，不泄露密钥。"""
+        import hashlib
+
+        return hashlib.sha256(self.jwt_secret_key.strip().encode()).hexdigest()[:8]
+
+    @property
+    def jwt_secret_looks_weak(self) -> bool:
+        """开发态告警用：长度不足或含占位词。生产态由 `_guard_production_jwt_secret` 直接拒绝。"""
+        secret = self.jwt_secret_key.strip()
+        markers = ("change", "your", "secret_key", "placeholder", "example", "dev-secret")
+        return len(secret) < 32 or any(marker in secret.lower() for marker in markers)
+
+    @property
     def max_upload_size_bytes(self) -> int:
         return self.max_upload_size_mb * 1024 * 1024
 
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    # 两份 env 叠加（2026-11-22 安全整改 F1）：
+    # 根 .env 提供 docker 那套 POSTGRES_*/REDIS_PASSWORD/EMBEDDING_*；
+    # backend/.env 提供本地直连的 DATABASE_URL/REDIS_URL 与本地专用 JWT 密钥，后者覆盖前者。
+    # 用绝对路径，彻底消除「从哪个目录启动就加载哪份 .env」的问题。
+    _BACKEND_DIR = Path(__file__).resolve().parents[1]   # backend/
+    _REPO_ROOT = Path(__file__).resolve().parents[2]     # 仓库根
+
+    model_config = {
+        "env_file": (_REPO_ROOT / ".env", _BACKEND_DIR / ".env"),
+        "env_file_encoding": "utf-8",
+    }
 
 
 @lru_cache

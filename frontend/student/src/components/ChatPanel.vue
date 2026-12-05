@@ -143,6 +143,7 @@ function handleSend(): void {
     role: 'assistant',
     content: '',
     created_at: new Date().toISOString(),
+    viz: [],
   }
   messages.value.push(userMsg, aiMsg)
   scrollToBottom()
@@ -158,6 +159,16 @@ function handleSend(): void {
       // start = 正在调用（显示提示）；end = 调用结束（清掉，等模型继续作答）
       toolActivity.value = info.phase === 'start' ? toolLabel(info.name) : null
       scrollToBottom()
+    },
+    onViz: (viz) => {
+      // 可视化载荷：一条消息可多次触发（每张图一次）
+      if (!aiMsg.viz) aiMsg.viz = []
+      aiMsg.viz.push(viz)
+      scrollToBottom()
+    },
+    onNotice: (notice) => {
+      // 结构化提示由后端下发（如知识库为空），前端统一展示，不依赖模型自己写
+      if (notice.text) ElMessage.warning(notice.text)
     },
     onDone: () => {
       isStreaming.value = false
@@ -245,6 +256,7 @@ onBeforeUnmount(() => { abortController?.abort() })
             :key="msg.id"
             :role="msg.role"
             :content="msg.content"
+            :viz="msg.viz ?? null"
             :streaming="msg.role === 'assistant' && isStreaming && msg === messages[messages.length - 1]"
           />
         </template>
@@ -281,11 +293,13 @@ onBeforeUnmount(() => { abortController?.abort() })
 <style scoped>
 .chat-page {
   display: flex;
-  height: calc(100vh - var(--header-height) - var(--space-12));
-  background: var(--c-bg);
-  border-radius: var(--radius-lg);
+  height: calc(100vh - var(--topbar-h, 58px) - 52px);
+  min-height: 520px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
   overflow: hidden;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--sh);
 }
 .chat-main {
   flex: 1;
@@ -294,29 +308,29 @@ onBeforeUnmount(() => { abortController?.abort() })
   min-width: 0;
 }
 .chat-header {
-  padding: var(--space-4) var(--space-6);
-  background: var(--c-surface);
-  border-bottom: 1px solid var(--c-bg-mute);
+  padding: 12px 18px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
 }
 .chat-title {
-  font-size: 16px;
+  font-size: 13.5px;
   font-weight: 600;
-  color: var(--c-text-1);
+  color: var(--ink);
   margin: 0;
 }
 .chat-tip {
-  font-size: var(--text-sm);
-  color: var(--c-text-3);
+  font-size: 10.5px;
+  color: var(--ink-3);
 }
 .message-container {
   flex: 1;
   overflow-y: auto;
-  padding: var(--space-6);
-  background: var(--c-bg);
+  padding: 18px;
+  background: var(--surface-2);
 }
 .welcome-area {
   display: flex;

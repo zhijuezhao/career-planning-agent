@@ -5,7 +5,7 @@ from loguru import logger
 
 from app.core.llm.gateway import get_llm_gateway
 from app.core.llm.prompts.industry_report import build_industry_report_messages
-from app.core.safety.filter import append_disclaimer
+from app.core.safety.filter import append_disclaimer, check_content
 
 
 @tool
@@ -35,6 +35,24 @@ async def report_summarizer(data: str, industry: str | None = None) -> dict:
         messages = build_industry_report_messages(enhanced_data)
         response = await gateway.ainvoke(messages)
         raw_content = response.content if isinstance(response.content, str) else str(response.content)
+
+        # P1-6：报告正文也要过合规，不能只贴免责声明
+        safety = check_content(raw_content)
+        if not safety.is_safe:
+            logger.warning(
+                "Report summarizer blocked unsafe content | industry={!r:.40} | type={} | matched={!r}",
+                industry,
+                safety.violation_type,
+                safety.matched_text,
+            )
+            return {
+                "summary": "报告内容未通过合规检查，已拦截。",
+                "sections": {},
+                "source": "rejected",
+                "is_ai_enriched": False,
+                "industry": industry,
+                "error": "content_rejected",
+            }
 
         # Append safety disclaimer
         report_text = append_disclaimer(raw_content)

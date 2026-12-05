@@ -54,6 +54,13 @@ _RULES: list[tuple[ViolationType, re.Pattern[str], str]] = [
 ]
 
 
+#: 疑问/咨询句式：用户可能只是在问"是不是优先男性"，不是在发布招聘要求。
+#: 只用于聊天输入侧（`check_content`）；招聘信息检查（`check_job_posting`）绝不放宽。
+_QUESTION_PATTERN = re.compile(
+    r"(是不是|是否|有没有|会不会|有没有可能|能否|可不可以|算不算|为什么|凭什么|怎么回事|吗|呢)"
+)
+
+
 @dataclass
 class SafetyResult:
     """检查结果。"""
@@ -70,9 +77,15 @@ class ContentSafetyFilter:
     def __init__(self, disclaimer: str = DISCLAIMER):
         self._disclaimer = disclaimer
 
-    def check(self, text: str) -> SafetyResult:
-        """检查文本是否安全，命中首个违规即返回结构化结果。"""
+    def check(self, text: str, *, allow_questions: bool = True) -> SafetyResult:
+        """检查文本是否安全，命中首个违规即返回结构化结果。
+
+        ``allow_questions`` 仅供聊天侧使用：用户问"这家公司是不是优先男性"属于咨询，
+        不应按招聘方违规拦截；招聘 JD 检查必须传 ``False``（P1-3）。
+        """
         if not text:
+            return SafetyResult(is_safe=True)
+        if allow_questions and _QUESTION_PATTERN.search(text):
             return SafetyResult(is_safe=True)
         for violation_type, pattern, desc in _RULES:
             match = pattern.search(text)
@@ -112,8 +125,26 @@ _default_filter = ContentSafetyFilter()
 
 
 def check_content(text: str) -> SafetyResult:
-    """使用默认过滤器检查文本。"""
+    """使用默认过滤器检查文本（聊天侧：疑问/咨询句式放行）。"""
     return _default_filter.check(text)
+
+
+def check_job_posting(text: str) -> SafetyResult:
+    """检查一段**招聘信息**（岗位标题/描述/要求）是否合规。
+
+    与 :func:`check_content` 的区别（两者共用同一份 ``_RULES``，避免规则漂移）：
+
+    - ``check_content`` 面向「**用户在聊天里说的话**」：需要宽容 —— 用户可能是在
+      咨询、转述或假设（例如“这家公司是不是优先男性？”），不能按招聘方违规处理；
+    - ``check_job_posting`` 面向「**招聘方发布的岗位描述**」：需要严格 —— 出现歧视/
+      虚假承诺表述就是违规，直接拒绝入库。
+
+    空文本返回 ``SafetyResult(is_safe=True)``，与 ``check_content`` 一致。
+    """
+    if not text:
+        return SafetyResult(is_safe=True)
+    # 招聘信息严格检查：不放宽疑问句式，"仅限男性吗"同样违规
+    return _default_filter.check(text, allow_questions=False)
 
 
 def append_disclaimer(text: str) -> str:
@@ -128,4 +159,5 @@ __all__ = [
     "ViolationType",
     "append_disclaimer",
     "check_content",
+    "check_job_posting",
 ]
