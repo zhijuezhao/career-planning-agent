@@ -1,3 +1,5 @@
+from app.domain.models.agent_task import AgentTask, AgentTaskStep, MarketSignal
+from app.domain.models.collect import IndustryTaxonomy, JobFamily
 from app.domain.models.company import Company
 from app.domain.models.dimension_score import DimensionScore
 from app.domain.models.dimension_weight import DimensionWeight
@@ -13,12 +15,15 @@ from app.domain.models.report import ChatMessage, ChatSession
 from app.domain.models.report_record import ReportRecord
 from app.domain.models.resume import Resume
 from app.domain.models.scheduler import IndustryReport, JobUpdateSchedule
+from app.domain.models.snapshot_task import SnapshotTask
 from app.domain.models.student_profile import StudentProfile
 from app.domain.models.user import User
 from app.domain.models.vector import CareerKnowledge, JobMatchEmbedding
 
 __all__ = [
     "User", "JobProfile", "JobRawData",
+    "AgentTask", "AgentTaskStep", "MarketSignal",
+    "IndustryTaxonomy", "JobFamily",
     "ChatSession", "ChatMessage",
     "JobMatchEmbedding", "CareerKnowledge",
     "Resume",
@@ -26,6 +31,7 @@ __all__ = [
     "IndustryReport", "JobUpdateSchedule",
     "DataImportJob", "StudentProfile",
     "ProfileSnapshot", "ReportRecord",
+    "SnapshotTask",
     "LLMProvider", "LLMModel", "LLMRoute",
     "Company",
     "JobMatchRecord",

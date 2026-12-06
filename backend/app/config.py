@@ -187,6 +187,21 @@ class Settings(BaseSettings):
     # 设为 false 时跳过检查，仅用于紧急回滚（违规 JD 会重新入库）。
     job_posting_guard_enabled: bool = True
 
+    # ── 行业 Agent（2026-12-06，F0）────────────────────────────────────────────
+    # 总开关默认关闭：先建框架、跑 noop，再灰度开采集。
+    agent_enabled: bool = False
+    agent_require_review: bool = True
+    agent_task_max_runtime_s: int = 1800
+    agent_task_stale_after_s: int = 7200
+    collect_max_items_per_task: int = 300
+    collect_max_pages: int = 3
+    collect_concurrency: int = 3
+    collect_request_timeout_s: float = 20.0
+    collect_domain_allowlist: str = "shixiseng.com,www.shixiseng.com"
+    collect_min_description_chars: int = 40
+    collect_quality_mode: str = "rule"
+    industry_report_min_samples: int = 10
+
     # ── B5 技能维度（2026-10-03 用户拍板「A+B」）──────────────────────────────────
     # A：把 `key_skills` 拼进**岗位向量**（`job_matcher.build_job_text`）→ 负责召回；
     # B：单独算「学生技能 ∩ 岗位核心技能」命中率 → 负责可解释。

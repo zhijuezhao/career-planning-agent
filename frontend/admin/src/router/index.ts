@@ -47,6 +47,12 @@ const router = createRouter({
           meta: { title: '数据导入', icon: 'Upload' },
         },
         {
+          path: 'agent',
+          name: 'AgentTasks',
+          component: () => import('@/views/agent/TaskCenter.vue'),
+          meta: { title: '任务中心', icon: 'Cpu' },
+        },
+        {
           path: 'matching',
           name: 'Matching',
           component: () => import('@/views/Matching.vue'),

@@ -1,0 +1,222 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import {
+  cancelAgentTask,
+  createAgentTask,
+  getAgentTask,
+  listAgentTasks,
+  retryAgentTask,
+  startAgentTask,
+  type AgentTask,
+} from '@/api/agent'
+
+const tasks = ref<AgentTask[]>([])
+const total = ref(0)
+const loading = ref(false)
+const detailVisible = ref(false)
+const detail = ref<AgentTask | null>(null)
+const creating = ref(false)
+
+const statusTag: Record<string, string> = {
+  pending: 'info',
+  running: 'warning',
+  awaiting_review: 'warning',
+  completed: 'success',
+  failed: 'danger',
+  cancelled: 'info',
+}
+
+async function loadTasks() {
+  loading.value = true
+  try {
+    const data = await listAgentTasks({ limit: 100 })
+    tasks.value = data.items
+    total.value = data.total
+  } finally {
+    loading.value = false
+  }
+}
+
+async function createNoop() {
+  creating.value = true
+  try {
+    await createAgentTask({ task_type: 'noop', input: { note: 'F0 smoke' } })
+    ElMessage.success('已创建 noop 任务')
+    await loadTasks()
+  } finally {
+    creating.value = false
+  }
+}
+
+async function openDetail(row: AgentTask) {
+  detail.value = await getAgentTask(row.id)
+  detailVisible.value = true
+}
+
+async function doStart(row: AgentTask) {
+  await startAgentTask(row.id)
+  ElMessage.success('已提交执行')
+  await loadTasks()
+}
+
+async function doRetry(row: AgentTask) {
+  await retryAgentTask(row.id)
+  ElMessage.success('已重新提交')
+  await loadTasks()
+}
+
+async function doCancel(row: AgentTask) {
+  await cancelAgentTask(row.id)
+  ElMessage.success('已取消')
+  await loadTasks()
+}
+
+function fmt(value?: string | null) {
+  return value ? new Date(value).toLocaleString() : '—'
+}
+
+onMounted(loadTasks)
+</script>
+
+<template>
+  <div class="task-center">
+    <div class="page-head">
+      <div>
+        <h2>任务中心</h2>
+        <p class="sub">行业 Agent 的任务状态、步骤时间线与汇报（F0 骨架）。</p>
+      </div>
+      <el-button type="primary" :loading="creating" @click="createNoop">新建 noop 任务</el-button>
+    </div>
+
+    <el-table :data="tasks" v-loading="loading" stripe>
+      <el-table-column prop="id" label="ID" width="70" />
+      <el-table-column prop="task_key" label="task_key" min-width="210" show-overflow-tooltip />
+      <el-table-column prop="task_type" label="类型" width="110" />
+      <el-table-column label="状态" width="110">
+        <template #default="{ row }">
+          <el-tag :type="statusTag[row.status] || 'info'">{{ row.status }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="progress" label="进度" width="80" />
+      <el-table-column label="创建时间" width="180">
+        <template #default="{ row }">{{ fmt(row.created_at) }}</template>
+      </el-table-column>
+      <el-table-column label="汇报" min-width="220" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.summary_json?.headline || row.error || '—' }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="230" fixed="right">
+        <template #default="{ row }">
+          <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+          <el-button
+            v-if="row.status === 'pending'"
+            link
+            type="success"
+            @click="doStart(row)"
+          >
+            执行
+          </el-button>
+          <el-button
+            v-if="row.status === 'failed' || row.status === 'cancelled'"
+            link
+            type="warning"
+            @click="doRetry(row)"
+          >
+            重试
+          </el-button>
+          <el-button
+            v-if="row.status === 'pending' || row.status === 'running'"
+            link
+            type="danger"
+            @click="doCancel(row)"
+          >
+            取消
+          </el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <div class="total">共 {{ total }} 条</div>
+
+    <el-drawer v-model="detailVisible" title="任务详情" size="520px">
+      <template v-if="detail">
+        <el-descriptions :column="1" border>
+          <el-descriptions-item label="task_key">{{ detail.task_key }}</el-descriptions-item>
+          <el-descriptions-item label="类型">{{ detail.task_type }}</el-descriptions-item>
+          <el-descriptions-item label="状态">{{ detail.status }}</el-descriptions-item>
+          <el-descriptions-item label="进度">{{ detail.progress }}%</el-descriptions-item>
+          <el-descriptions-item label="错误">{{ detail.error || '—' }}</el-descriptions-item>
+        </el-descriptions>
+
+        <h4>步骤时间线</h4>
+        <el-empty v-if="!detail.steps?.length" description="还没有步骤" />
+        <el-timeline v-else>
+          <el-timeline-item
+            v-for="step in detail.steps"
+            :key="step.id"
+            :timestamp="fmt(step.started_at)"
+            :type="step.status === 'completed' ? 'success' : step.status === 'failed' ? 'danger' : 'primary'"
+          >
+            <b>{{ step.step_name }}</b>
+            <span class="step-key">{{ step.step_key }} · {{ step.status }}</span>
+            <div v-if="step.stats" class="step-stats">{{ step.stats }}</div>
+            <div v-if="step.error" class="step-error">{{ step.error }}</div>
+          </el-timeline-item>
+        </el-timeline>
+
+        <h4>汇报</h4>
+        <pre class="summary">{{ detail.summary_text || '暂无汇报' }}</pre>
+      </template>
+    </el-drawer>
+  </div>
+</template>
+
+<style scoped>
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.page-head h2 {
+  margin: 0 0 6px;
+}
+.sub {
+  margin: 0;
+  color: #909399;
+  font-size: 13px;
+}
+.total {
+  margin-top: 12px;
+  color: #909399;
+  font-size: 13px;
+}
+h4 {
+  margin: 20px 0 10px;
+}
+.step-key {
+  margin-left: 10px;
+  color: #909399;
+  font-size: 12px;
+}
+.step-stats {
+  margin-top: 4px;
+  color: #606266;
+  font-size: 12px;
+  word-break: break-all;
+}
+.step-error {
+  margin-top: 4px;
+  color: #f56c6c;
+  font-size: 12px;
+}
+.summary {
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #f5f7fa;
+  padding: 12px;
+  border-radius: 6px;
+  color: #303133;
+  font-size: 12px;
+}
+</style>

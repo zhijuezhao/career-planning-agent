@@ -1,0 +1,115 @@
+"""任务执行器（F0）：状态机、步骤、超时、汇报。"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+
+from loguru import logger
+from sqlalchemy import select
+
+from app.config import get_settings
+from app.core.job_agent.tasks.context import TaskContext
+from app.core.job_agent.tasks.registry import get_workflow
+from app.core.job_agent.tasks.summary import SummaryService, log_summary
+from app.domain.models.agent_task import AgentTask, AgentTaskStep
+from app.infrastructure.database import async_session_factory
+from app.utils.advisory_lock import release_task_lock, try_acquire_task_lock
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class TaskRunner:
+    """跑一个 agent_task；同一 task_key 用 PG advisory lock 防重复。"""
+
+    async def run(self, task_id: int) -> None:
+        settings = get_settings()
+        async with async_session_factory() as session:
+            task = await session.get(AgentTask, task_id)
+            if task is None:
+                logger.warning("TaskRunner: task not found | task_id={}", task_id)
+                return
+            if task.status not in {"pending", "failed", "awaiting_review"}:
+                logger.info(
+                    "TaskRunner: skip non-startable status | task_id={} | status={}",
+                    task_id,
+                    task.status,
+                )
+                return
+
+            lock = await try_acquire_task_lock(task.task_key)
+            if lock is None:
+                logger.warning("TaskRunner: task lock busy | task_id={}", task_id)
+                return
+
+            ctx = TaskContext(task=task, session=session)
+            try:
+                task.status = "running"
+                task.started_at = _now()
+                task.finished_at = None
+                task.error = None
+                task.progress = 0
+                await session.commit()
+
+                workflow = get_workflow(task.task_type, ctx)
+                await asyncio.wait_for(
+                    workflow.run(),
+                    timeout=max(1, settings.agent_task_max_runtime_s),
+                )
+                task.status = "awaiting_review" if ctx.needs_review else "completed"
+            except asyncio.TimeoutError:
+                task.status = "failed"
+                task.error = f"TimeoutError: 任务超过 {settings.agent_task_max_runtime_s}s"
+                logger.warning("TaskRunner timeout | task_id={}", task_id)
+            except Exception as exc:  # noqa: BLE001 - 任务失败必须落库可见
+                task.status = "failed"
+                task.error = f"{type(exc).__name__}: {exc}"[:2000]
+                logger.exception("TaskRunner failed | task_id={}", task_id)
+            finally:
+                try:
+                    task.stats = dict(ctx.stats)
+                    task.summary_json = await SummaryService.build(task, ctx)
+                    task.summary_text = SummaryService.render_text(task.summary_json)
+                    task.progress = 100
+                    task.finished_at = _now()
+                    await session.commit()
+                    log_summary(task, task.summary_json)
+                finally:
+                    await release_task_lock(lock, task.task_key)
+
+    async def rerun(self, task_id: int) -> None:
+        """把 failed 任务重置为 pending 后再跑（API retry 使用）。"""
+        async with async_session_factory() as session:
+            task = await session.get(AgentTask, task_id)
+            if task is None:
+                raise ValueError("任务不存在")
+            if task.status not in {"failed", "cancelled"}:
+                raise ValueError(f"当前状态不可重试: {task.status}")
+            task.status = "pending"
+            task.error = None
+            task.progress = 0
+            await session.commit()
+        await self.run(task_id)
+
+
+def task_step_count(task: AgentTask, steps: list[AgentTaskStep]) -> int:
+    """纯函数：用于 summary metrics。"""
+    del task
+    return len(steps)
+
+
+async def load_steps(session, task_id: int) -> list[AgentTaskStep]:
+    return list(
+        (
+            await session.execute(
+                select(AgentTaskStep)
+                .where(AgentTaskStep.task_id == task_id)
+                .order_by(AgentTaskStep.started_at, AgentTaskStep.id)
+            )
+        ).scalars()
+    )
+
+
+__all__ = ["TaskRunner", "load_steps"]
