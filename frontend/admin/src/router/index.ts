@@ -53,6 +53,12 @@ const router = createRouter({
           meta: { title: '任务中心', icon: 'Cpu' },
         },
         {
+          path: 'industry',
+          name: 'IndustryWorkbench',
+          component: () => import('@/views/industry/IndustryWorkbench.vue'),
+          meta: { title: '行业与岗位族', icon: 'OfficeBuilding' },
+        },
+        {
           path: 'matching',
           name: 'Matching',
           component: () => import('@/views/Matching.vue'),

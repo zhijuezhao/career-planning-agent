@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from typing import Any
 
 from loguru import logger
@@ -37,6 +38,7 @@ from app.core.job_agent.aggregate import (
 from app.core.job_agent.levels import LEVEL_UNLIMITED
 from app.core.job_agent.tools.job_aggregator import job_aggregator
 from app.core.job_agent.tools.portrait_builder import portrait_builder
+from app.core.job_agent.tools.pre_cleaner import _clean_industry
 from app.core.skills import (
     BONUS_SKILL_LIMIT,
     CORE_SKILL_LIMIT,
@@ -74,6 +76,27 @@ async def _load_raw_rows(session: AsyncSession) -> list[dict]:
         select(JobRawData).where(JobRawData.is_active.is_(True)).order_by(JobRawData.id)
     )
     return [raw_row_to_dict(row) for row in result.scalars().all()]
+
+
+def _industry_value(row: Any) -> str | None:
+    value = row.get("industry") if isinstance(row, dict) else getattr(row, "industry", None)
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    return _clean_industry(text) or text
+
+
+def _industry_stats(rows: list[Any]) -> tuple[Counter[str], str | None]:
+    """P0-1：按组内原始行的 industry 归一化计数，返回 (分布, 主导行业)。"""
+    counter: Counter[str] = Counter()
+    for row in rows:
+        value = _industry_value(row)
+        if value:
+            counter[value] += 1
+    dominant = counter.most_common(1)[0][0] if counter else None
+    return counter, dominant
 
 
 async def aggregate_roles(
@@ -128,6 +151,7 @@ async def aggregate_roles(
         role = display_title(group_rows) or title_key
         group_input = build_group_input(group_rows)
         salary_stats = compute_salary_stats(group_rows)
+        industry_distribution, dominant_industry = _industry_stats(group_rows)
         stats["postings"] += len(group_rows)
         stats["by_level"][level] = stats["by_level"].get(level, 0) + 1
 
@@ -162,6 +186,12 @@ async def aggregate_roles(
             "envelope": salary_stats["envelope"],
             "median": salary_stats["median"],
         }
+        # P0-1：行业不再依赖模型产出 `top_industries`（提示词历史上从未产出该键）；
+        # 直接从本组原始行的 industry 归一化计数，主导行业 + 分布一起落库。
+        card_payload["top_industries"] = [name for name, _count in industry_distribution.most_common()]
+        card_payload["industry_distribution"] = dict(industry_distribution)
+        card["top_industries"] = list(card_payload["top_industries"])
+        card["industry"] = dominant_industry
 
         portrait = await portrait_builder.ainvoke(
             {"job_data": json.dumps(card_payload, ensure_ascii=False)}
@@ -178,6 +208,8 @@ async def aggregate_roles(
                 card_payload=card_payload,
                 portrait=portrait,
                 posting_count=len(group_rows),
+                industry=dominant_industry,
+                industry_distribution=dict(industry_distribution),
             )
             if embedded:
                 stats["embedded"] += 1
@@ -213,6 +245,8 @@ async def _upsert_group(
     card_payload: dict,
     portrait: dict,
     posting_count: int,
+    industry: str | None = None,
+    industry_distribution: dict[str, int] | None = None,
 ) -> bool:
     """把一组的综合结果写成一条 `job_profiles`（按 `(title_key, level)` 幂等），并写岗位向量。
 
@@ -237,7 +271,8 @@ async def _upsert_group(
         "salary": salary_stats.get("envelope"),
         "salary_stats": salary_stats,
         # 岗位信息：来源表格/确定性解析，模型派生流程不许覆盖（field_groups 的约定）
-        "industry": (card.get("top_industries") or [None])[0] if card.get("top_industries") else None,
+        # P0-1：行业来自组内原始行计数，不读模型卡里的 top_industries
+        "industry": industry,
         "hard_skills": {
             "tags": core_skills,
             "bonus_tags": bonus_skills,
@@ -260,6 +295,7 @@ async def _upsert_group(
             "aggregate_problems": list(card.get("aggregate_problems") or []),
             "prompt_version": AGGREGATE_PROMPT_VERSION,
             "posting_count": posting_count,
+            "industry_distribution": industry_distribution or {},
             "portrait_ok": portrait.get("portrait_ok"),
             "portrait_error": portrait.get("portrait_error"),
         },

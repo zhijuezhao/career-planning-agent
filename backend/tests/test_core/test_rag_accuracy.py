@@ -29,8 +29,23 @@ TOTAL_ENTRIES = len(GOLDEN_KNOWLEDGE_ENTRIES)
 
 
 def make_vector(seed: float) -> list[float]:
-    """Create a 1024-dim vector with a distinctive pattern from the seed."""
-    return [seed if i % 50 == 0 else 0.0 for i in range(1024)]
+    """Create a 1024-dim vector clustered by golden category.
+
+    Golden cases include "category filter returns all entries of that category"，所以
+    同一类别的 seed 必须落在同一个方向上；不同类别必须正交。旧实现让所有 seed
+    共线（余弦恒 1），RRF 改排序后用例就会失真。
+    """
+    vector = [0.0] * 1024
+    if seed < 0.35:
+        index = 0  # skill
+    elif seed < 0.55:
+        index = 1  # job
+    elif seed < 0.95:
+        index = 2  # career
+    else:
+        index = 3  # noise
+    vector[index] = 1.0
+    return vector
 
 
 async def seed_golden_knowledge() -> None:
