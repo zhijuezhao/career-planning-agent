@@ -18,9 +18,12 @@ class JobImportState(TypedDict, total=False):
     file_path: str
     sheet_name: str | int
     nrows: int | None
-
-    # Stage 1: Load
+    #: F2：采集行直接入管线（P0-3），不再只能从 Excel 文件进入
     raw_rows: list[dict]
+    source: str
+    quality_mode: str
+    skip_portrait: bool
+    skip_link_enrich: bool
     #: 表结构检测结果（A/B 层）：体裁 + 字段集合，见 `schema_detect.normalize_rows`
     schema_profile: dict
 
@@ -67,6 +70,17 @@ class JobImportState(TypedDict, total=False):
 
 
 async def node_load_data(state: JobImportState) -> dict:
+    # P0-3：采集工作流已经把标准化行放进 state；不再强制读 file_path。
+    if state.get("raw_rows"):
+        rows = state["raw_rows"]
+        logger.info("Import: raw rows from collector | rows={}", len(rows))
+        return {
+            "raw_rows": rows,
+            "total_input": len(rows),
+            "schema_profile": state.get("schema_profile") or {"genre": "job_posting"},
+            "status": "loaded",
+        }
+
     from app.core.job_agent.tools.data_loader import load_excel_data
 
     result = await load_excel_data.ainvoke({

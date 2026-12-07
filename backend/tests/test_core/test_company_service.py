@@ -656,7 +656,7 @@ class TestTask3SingleKeySchema:
             definition = await session.scalar(
                 text(
                     "SELECT indexdef FROM pg_indexes "
-                    "WHERE schemaname = 'public' AND indexname = 'uq_job_profiles_title_level'"
+                    "WHERE schemaname = 'public' AND indexname = 'uq_job_profiles_title_level_emp'"
                 )
             )
             level_nullable = await session.scalar(
@@ -667,9 +667,9 @@ class TestTask3SingleKeySchema:
                 )
             )
 
-        assert definition is not None, "B4 的唯一索引 uq_job_profiles_title_level 不存在"
+        assert definition is not None, "B4 的唯一索引 uq_job_profiles_title_level_emp 不存在"
         assert "UNIQUE" in definition.upper()
-        assert definition.rstrip().endswith("(title_key, level)"), definition
+        assert definition.rstrip().endswith("(title_key, level, employment_type)"), definition
         assert "company_id" not in definition
         assert level_nullable == "NO", "level 必须 NOT NULL（否则唯一索引挡不住重复）"
 

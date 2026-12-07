@@ -34,11 +34,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.core.dedup_keys import normalise_title
 from app.core.job_agent.aggregate import build_payload
 from app.core.job_agent.career_fields import extract_career_fields
 from app.core.job_agent.field_groups import portrait_payload
 from app.core.job_agent.levels import normalise_level
+from app.core.safety.filter import check_job_posting
 from app.domain.models.job import JobProfile, JobRawData
 from app.domain.services.company_service import (
     GEO_KIND_CITY,
@@ -93,6 +95,15 @@ async def write_raw_job(session: AsyncSession, data: dict) -> JobRawData:
         requirements=data.get("requirements"),
         source=data.get("source", "import"),
         is_active=data.get("is_active", True),
+        task_id=data.get("task_id"),
+        industry_code=data.get("industry_code"),
+        collector=data.get("collector"),
+        source_domain=data.get("source_domain"),
+        posted_at=data.get("posted_at"),
+        salary_min_monthly=data.get("salary_min_monthly"),
+        salary_max_monthly=data.get("salary_max_monthly"),
+        employment_type=data.get("employment_type", "全职"),
+        quality_grade=data.get("quality_grade"),
         payload=build_payload(data),
     )
     session.add(row)
@@ -101,7 +112,7 @@ async def write_raw_job(session: AsyncSession, data: dict) -> JobRawData:
 
 
 async def _find_profile(
-    session: AsyncSession, title_key: str, level: str
+    session: AsyncSession, title_key: str, level: str, employment_type: str = "全职"
 ) -> JobProfile | None:
     """按 `(title_key, level)` 定位既有岗位。
 
@@ -115,10 +126,22 @@ async def _find_profile(
     return (
         await session.execute(
             select(JobProfile)
-            .where(JobProfile.title_key == title_key, JobProfile.level == level)
+            .where(
+                JobProfile.title_key == title_key,
+                JobProfile.level == level,
+                JobProfile.employment_type == employment_type,
+            )
             .limit(1)
         )
     ).scalar_one_or_none()
+
+
+class JobPostingRejected(ValueError):
+    """岗位内容命中合规规则，拒绝入库。
+
+    继承 ``ValueError`` 是为了复用 ``persist_import_rows`` 已有的行级容错：
+    该异常会被计入 ``stats["failed"]``，并继续处理下一行（不中断整批导入）。
+    """
 
 
 async def upsert_job_profile(session: AsyncSession, data: dict) -> tuple[JobProfile, bool]:
@@ -144,6 +167,29 @@ async def upsert_job_profile(session: AsyncSession, data: dict) -> tuple[JobProf
     if not raw_title:
         raise ValueError("title is required")
     title = raw_title[:200]
+
+    # 岗位入库内容合规（2026-12-01）：在写库前拦截违规 JD。
+    # 只拼 title/description/requirements，避免把结构化字段误当正文；
+    # 关闭开关时跳过，仅用于紧急回滚。
+    if get_settings().job_posting_guard_enabled:
+        parts = []
+        for key in ("title", "description", "requirements"):
+            value = data.get(key)
+            if value:
+                parts.append(str(value))
+        verdict = check_job_posting("\n".join(parts))
+        if not verdict.is_safe:
+            rule = (verdict.reason or "未知规则").removeprefix("检测到").removesuffix("表述")
+            logger.warning(
+                "岗位内容不合规，拒绝入库 | title={!r} | rule={} | matched_text={!r}",
+                title,
+                rule,
+                verdict.matched_text,
+            )
+            raise JobPostingRejected(
+                f"岗位内容不合规，已拒绝入库 | title='{title}' | rule={rule}"
+            )
+
     title_key = normalise_title(title)
     level = normalise_level(data.get("level"))
 
@@ -166,7 +212,8 @@ async def upsert_job_profile(session: AsyncSession, data: dict) -> tuple[JobProf
         scale=data.get("scale"),
     )
 
-    existing = await _find_profile(session, title_key, level)
+    employment_type = str(data.get("employment_type") or "全职")
+    existing = await _find_profile(session, title_key, level, employment_type)
 
     # ── 岗位信息 vs 岗位画像（用户 2026-09-27 要求：必须分开）───────────────────
     # `career_path` / `transition_paths` / `certificates` 是**岗位信息**，一律由源文本
@@ -209,6 +256,7 @@ async def upsert_job_profile(session: AsyncSession, data: dict) -> tuple[JobProf
             title=title,
             industry=data.get("industry"),
             level=level,  # 已 normalise_level 收敛（唯一键的一部分）
+            employment_type=employment_type,
             hard_skills=data.get("hard_skills"),
             soft_skills=data.get("soft_skills"),
             salary_range=data.get("salary"),
@@ -313,4 +361,10 @@ async def persist_import_rows(
     return stats
 
 
-__all__ = ["apply_job_portrait", "persist_import_rows", "upsert_job_profile", "write_raw_job"]
+__all__ = [
+    "JobPostingRejected",
+    "apply_job_portrait",
+    "persist_import_rows",
+    "upsert_job_profile",
+    "write_raw_job",
+]

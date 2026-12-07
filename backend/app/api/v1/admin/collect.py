@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.admin.auth import require_admin
 from app.domain.models.user import User
-from app.domain.services import job_industry_service
+from app.domain.services import collect_service, job_industry_service
 from app.infrastructure.database import get_db
 from app.schemas.collect import (
     BulkApproveRequest,
@@ -20,6 +20,13 @@ from app.schemas.collect import (
     IndustryListResponse,
     IndustryResponse,
     IndustryUpdate,
+)
+from app.schemas.collect_staging import (
+    StagingApproveRequest,
+    StagingApproveResponse,
+    StagingListResponse,
+    StagingRejectRequest,
+    StagingResponse,
 )
 
 router = APIRouter()
@@ -198,6 +205,47 @@ async def bulk_approve_families(
     return FamilyListResponse(
         total=len(approved), items=[FamilyResponse.model_validate(row) for row in approved]
     )
+
+
+@router.get("/staging", response_model=StagingListResponse)
+async def list_staging(
+    task_id: int | None = None,
+    status_filter: str | None = Query(None, alias="status"),
+    limit: int = Query(50, ge=1, le=200),
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    rows = await collect_service.list_staging(
+        db, task_id=task_id, status=status_filter, limit=limit
+    )
+    counts = await collect_service.staging_counts(db, task_id) if task_id else {}
+    return StagingListResponse(
+        total=len(rows),
+        counts=counts,
+        items=[StagingResponse.model_validate(row) for row in rows],
+    )
+
+
+@router.post("/staging/approve", response_model=StagingApproveResponse)
+async def approve_staging(
+    data: StagingApproveRequest,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    stats = await collect_service.approve_staging(db, data.ids)
+    await db.commit()
+    return StagingApproveResponse(**stats)
+
+
+@router.post("/staging/reject", response_model=StagingApproveResponse)
+async def reject_staging(
+    data: StagingRejectRequest,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    rejected = await collect_service.reject_staging(db, data.ids, reason=data.reason)
+    await db.commit()
+    return StagingApproveResponse(accepted=0, rejected=rejected, skipped=0)
 
 
 __all__ = ["router"]

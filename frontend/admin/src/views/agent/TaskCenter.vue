@@ -10,13 +10,23 @@ import {
   startAgentTask,
   type AgentTask,
 } from '@/api/agent'
+import {
+  approveStaging,
+  listStaging,
+  rejectStaging,
+  type StagingRow,
+} from '@/api/industry'
 
 const tasks = ref<AgentTask[]>([])
 const total = ref(0)
 const loading = ref(false)
 const detailVisible = ref(false)
 const detail = ref<AgentTask | null>(null)
+const staging = ref<StagingRow[]>([])
+const stagingLoading = ref(false)
 const creating = ref(false)
+const collectDialog = ref(false)
+const collectForm = ref({ adapter: 'shixiseng', title: '前端', max_items: 10 })
 
 const statusTag: Record<string, string> = {
   pending: 'info',
@@ -49,9 +59,67 @@ async function createNoop() {
   }
 }
 
+async function createCollect() {
+  if (!collectForm.value.title.trim()) return
+  creating.value = true
+  try {
+    const task = await createAgentTask({
+      task_type: 'job_collect',
+      adapter: collectForm.value.adapter,
+      industry_code: 'internet_it',
+      input: {
+        titles: [collectForm.value.title.trim()],
+        max_items: collectForm.value.max_items,
+        max_pages: 1,
+      },
+    })
+    await startAgentTask(task.id)
+    collectDialog.value = false
+    ElMessage.success('采集任务已提交')
+    await loadTasks()
+  } finally {
+    creating.value = false
+  }
+}
+
 async function openDetail(row: AgentTask) {
   detail.value = await getAgentTask(row.id)
   detailVisible.value = true
+  staging.value = []
+  if (row.task_type === 'job_collect') {
+    stagingLoading.value = true
+    try {
+      const data = await listStaging(row.id)
+      staging.value = data.items
+    } finally {
+      stagingLoading.value = false
+    }
+  }
+}
+
+async function approveAllStaging() {
+  const ids = staging.value.filter((row) => row.status === 'staged').map((row) => row.id)
+  if (!ids.length) {
+    ElMessage.warning('没有待审批样本')
+    return
+  }
+  const result = await approveStaging(ids)
+  ElMessage.success(`通过 ${result.accepted}，拒绝 ${result.rejected}，跳过 ${result.skipped}`)
+  if (detail.value) {
+    staging.value = (await listStaging(detail.value.id)).items
+  }
+  await loadTasks()
+}
+
+async function rejectAllStaging() {
+  const ids = staging.value.filter((row) => row.status === 'staged').map((row) => row.id)
+  if (!ids.length) return
+  const result = await rejectStaging(ids, 'manual')
+  ElMessage.success(`已拒绝 ${result.rejected}`)
+  if (detail.value) {
+    staging.value = (await listStaging(detail.value.id)).items
+  }
+  await loadTasks()
 }
 
 async function doStart(row: AgentTask) {
@@ -86,7 +154,10 @@ onMounted(loadTasks)
         <h2>任务中心</h2>
         <p class="sub">行业 Agent 的任务状态、步骤时间线与汇报（F0 骨架）。</p>
       </div>
-      <el-button type="primary" :loading="creating" @click="createNoop">新建 noop 任务</el-button>
+      <div class="head-actions">
+        <el-button @click="collectDialog = true">新建采集任务</el-button>
+        <el-button type="primary" :loading="creating" @click="createNoop">新建 noop 任务</el-button>
+      </div>
     </div>
 
     <el-table :data="tasks" v-loading="loading" stripe>
@@ -138,6 +209,28 @@ onMounted(loadTasks)
 
     <div class="total">共 {{ total }} 条</div>
 
+    <el-dialog v-model="collectDialog" title="新建采集任务" width="420px">
+      <el-form label-width="90px">
+        <el-form-item label="采集源">
+          <el-select v-model="collectForm.adapter" style="width: 100%">
+            <el-option label="实习僧" value="shixiseng" />
+            <el-option label="BOSS 直聘" value="boss" />
+            <el-option label="智联招聘" value="zhaopin" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="关键词">
+          <el-input v-model="collectForm.title" placeholder="例如：前端" />
+        </el-form-item>
+        <el-form-item label="最多条数">
+          <el-input-number v-model="collectForm.max_items" :min="1" :max="50" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="collectDialog = false">取消</el-button>
+        <el-button type="primary" :loading="creating" @click="createCollect">创建并执行</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="detailVisible" title="任务详情" size="520px">
       <template v-if="detail">
         <el-descriptions :column="1" border>
@@ -166,6 +259,20 @@ onMounted(loadTasks)
 
         <h4>汇报</h4>
         <pre class="summary">{{ detail.summary_text || '暂无汇报' }}</pre>
+
+        <template v-if="detail.task_type === 'job_collect'">
+          <h4>采集暂存（{{ staging.length }}）</h4>
+          <div class="staging-actions">
+            <el-button size="small" type="success" @click="approveAllStaging">全部通过</el-button>
+            <el-button size="small" type="danger" plain @click="rejectAllStaging">全部拒绝</el-button>
+          </div>
+          <el-table :data="staging" v-loading="stagingLoading" size="small" max-height="260">
+            <el-table-column prop="title" label="岗位" min-width="120" />
+            <el-table-column prop="company" label="公司" min-width="100" />
+            <el-table-column prop="status" label="状态" width="90" />
+            <el-table-column prop="reject_code" label="拒绝码" width="110" />
+          </el-table>
+        </template>
       </template>
     </el-drawer>
   </div>
@@ -180,6 +287,10 @@ onMounted(loadTasks)
 }
 .page-head h2 {
   margin: 0 0 6px;
+}
+.head-actions {
+  display: flex;
+  gap: 8px;
 }
 .sub {
   margin: 0;
@@ -218,5 +329,10 @@ h4 {
   border-radius: 6px;
   color: #303133;
   font-size: 12px;
+}
+.staging-actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 </style>

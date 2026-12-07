@@ -21,6 +21,10 @@ class JobMatchEmbedding(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     embedding = mapped_column(Vector(1024))
     metadata_: Mapped[dict | None] = mapped_column("metadata", JSONB)
+    #: F2：向量来源与校验信息（F4 报告证据溯源需要）
+    model: Mapped[str | None] = mapped_column(String(100))
+    dim: Mapped[int | None] = mapped_column(BigInteger)
+    text_hash: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

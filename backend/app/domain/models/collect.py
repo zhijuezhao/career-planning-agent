@@ -10,6 +10,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    Numeric,
     SmallInteger,
     String,
     Text,
@@ -70,4 +71,71 @@ class JobFamily(Base):
     )
 
 
-__all__ = ["IndustryTaxonomy", "JobFamily"]
+class CollectStaging(Base):
+    """采集样本暂存池：审批后才进 job_raw_data / 画像管线。"""
+
+    __tablename__ = "collect_staging"
+    __table_args__ = (
+        UniqueConstraint("task_id", "source_url", name="uq_collect_staging_task_url"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    task_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("agent_tasks.id", ondelete="CASCADE"), nullable=False
+    )
+    source_url: Mapped[str] = mapped_column(Text, nullable=False)
+    source_domain: Mapped[str | None] = mapped_column(String(200))
+    family_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("job_families.id", ondelete="SET NULL")
+    )
+    title: Mapped[str | None] = mapped_column(String(200))
+    company: Mapped[str | None] = mapped_column(String(200))
+    city: Mapped[str | None] = mapped_column(String(50))
+    salary: Mapped[str | None] = mapped_column(String(50))
+    salary_min_monthly: Mapped[int | None] = mapped_column(Integer)
+    salary_max_monthly: Mapped[int | None] = mapped_column(Integer)
+    industry: Mapped[str | None] = mapped_column(String(100))
+    industry_code: Mapped[str | None] = mapped_column(String(64))
+    description: Mapped[str | None] = mapped_column(Text)
+    requirements: Mapped[str | None] = mapped_column(Text)
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expire_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    employment_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="全职", server_default="全职"
+    )
+    raw_payload: Mapped[dict | None] = mapped_column(JSONB)
+    dedup_key: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="staged", server_default="staged")
+    reject_code: Mapped[str | None] = mapped_column(String(50))
+    reject_reason: Mapped[str | None] = mapped_column(String(200))
+    quality_grade: Mapped[str | None] = mapped_column(String(2))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class JobProfileIndustry(Base):
+    """画像的行业多标签（决策 C：行业不进画像唯一键）。"""
+
+    __tablename__ = "job_profile_industries"
+    __table_args__ = (
+        UniqueConstraint("job_profile_id", "industry_code", name="uq_jpi_profile_industry"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    job_profile_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("job_profiles.id", ondelete="CASCADE"), nullable=False
+    )
+    industry_code: Mapped[str] = mapped_column(
+        String(64), ForeignKey("industry_taxonomy.code", ondelete="CASCADE"), nullable=False
+    )
+    posting_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    share: Mapped[float] = mapped_column(Numeric(5, 4), nullable=False, server_default="0")
+    salary_p50: Mapped[int | None] = mapped_column(Integer)
+    top_cities: Mapped[list | None] = mapped_column(JSONB)
+    top_companies: Mapped[list | None] = mapped_column(JSONB)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+__all__ = ["CollectStaging", "IndustryTaxonomy", "JobFamily", "JobProfileIndustry"]

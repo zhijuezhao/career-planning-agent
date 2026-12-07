@@ -5,6 +5,7 @@ from sqlalchemy import (
     Boolean,
     Computed,
     DateTime,
+    ForeignKey,
     String,
     Text,
     func,
@@ -32,6 +33,10 @@ class JobProfile(Base):
         String(200), Computed(_TITLE_KEY_EXPR, persisted=True)
     )
     industry: Mapped[str | None] = mapped_column(String(100))
+    # F2（决策 A）：用工类型进画像唯一键；历史行默认全职。
+    employment_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="全职", server_default="全职"
+    )
     #: 岗位等级（初级/中级/高级/不限）。
     #: ⚠️ **NOT NULL + 默认「不限」**：唯一索引里 NULL 互不相等，可空的话
     #: 两条 level=NULL 的同名岗位不会冲突 → 又不分等级了（P2 在 `(title, null)` 上踩过）。
@@ -51,6 +56,10 @@ class JobProfile(Base):
     requirement_intensity: Mapped[dict | None] = mapped_column(JSONB)
     outlook: Mapped[dict | None] = mapped_column(JSONB)
     summary: Mapped[str | None] = mapped_column(Text)
+    #: 画像元数据（2026-10-25 十分制）：`{rubric_version, status: ok|fallback,
+    #: importance_hint, portrait_error}`。从此不再靠"六维全同分"去猜哪条是兜底画像
+    #: （当年 §20.1 那批"全 3"就是猜出来的）。
+    portrait_meta: Mapped[dict | None] = mapped_column(JSONB)
     source_data_ids: Mapped[dict | None] = mapped_column(JSONB)
     # B3-1（2026-09-27）：两列此前**只在 DDL 里存在、ORM 没映射**
     # （`apply_ddl.py:260-269` 早已 ADD COLUMN），所以任何代码都写不进也读不出。
@@ -98,5 +107,22 @@ class JobRawData(Base):
     #:    `公司详情`/`更新日期` 都没有列可放；逐行 upsert 时就被丢掉了，
     #:    聚合阶段读不到东西就无从"综合"。
     #: 2) **审计** —— 「这条 raw 对应哪个原始招聘」（按 `岗位编码`）可反查。
+    #: 采集血缘与原始字段（F2 迁移 d4f6b8c0e2a4）
+    task_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("agent_tasks.id", ondelete="SET NULL")
+    )
+    title_key: Mapped[str | None] = mapped_column(
+        String(200), Computed(_TITLE_KEY_EXPR, persisted=True)
+    )
+    industry_code: Mapped[str | None] = mapped_column(String(64))
+    collector: Mapped[str | None] = mapped_column(String(30))
+    source_domain: Mapped[str | None] = mapped_column(String(200))
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    salary_min_monthly: Mapped[int | None] = mapped_column(BigInteger)
+    salary_max_monthly: Mapped[int | None] = mapped_column(BigInteger)
+    employment_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="全职", server_default="全职"
+    )
+    quality_grade: Mapped[str | None] = mapped_column(String(2))
     payload: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

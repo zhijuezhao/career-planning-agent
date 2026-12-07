@@ -1,5 +1,10 @@
 from app.domain.models.agent_task import AgentTask, AgentTaskStep, MarketSignal
-from app.domain.models.collect import IndustryTaxonomy, JobFamily
+from app.domain.models.collect import (
+    CollectStaging,
+    IndustryTaxonomy,
+    JobFamily,
+    JobProfileIndustry,
+)
 from app.domain.models.company import Company
 from app.domain.models.dimension_score import DimensionScore
 from app.domain.models.dimension_weight import DimensionWeight
@@ -24,6 +29,7 @@ __all__ = [
     "User", "JobProfile", "JobRawData",
     "AgentTask", "AgentTaskStep", "MarketSignal",
     "IndustryTaxonomy", "JobFamily",
+    "CollectStaging", "JobProfileIndustry",
     "ChatSession", "ChatMessage",
     "JobMatchEmbedding", "CareerKnowledge",
     "Resume",

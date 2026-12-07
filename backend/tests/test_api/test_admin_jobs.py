@@ -6,7 +6,7 @@ from app.domain.models.vector import JobMatchEmbedding
 from app.domain.services.job_persist_service import upsert_job_profile
 from app.main import app
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from tests.conftest import test_session_factory
 
 _ts = str(int(time.time()))
@@ -140,6 +140,11 @@ class TestJobsAPI:
 
         async def _seed_embedding() -> None:
             async with test_session_factory() as session:
+                await session.execute(
+                    delete(JobMatchEmbedding).where(
+                        JobMatchEmbedding.job_profile_id == job_id
+                    )
+                )
                 session.add(
                     JobMatchEmbedding(
                         job_profile_id=job_id,

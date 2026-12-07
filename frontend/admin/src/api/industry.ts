@@ -78,3 +78,38 @@ export function bulkApproveFamilies(family_ids: number[]) {
     family_ids,
   })
 }
+
+export interface StagingRow {
+  id: number
+  task_id: number
+  source_url: string
+  title?: string | null
+  company?: string | null
+  city?: string | null
+  salary?: string | null
+  status: string
+  reject_code?: string | null
+  reject_reason?: string | null
+  created_at: string
+}
+
+export function listStaging(task_id: number, status?: string) {
+  return get<{ total: number; counts: Record<string, number>; items: StagingRow[] }>(
+    '/admin/collect/staging',
+    { params: { task_id, status } },
+  )
+}
+
+export function approveStaging(ids: number[]) {
+  return post<{ accepted: number; rejected: number; skipped: number }>(
+    '/admin/collect/staging/approve',
+    { ids },
+  )
+}
+
+export function rejectStaging(ids: number[], reason = 'manual') {
+  return post<{ accepted: number; rejected: number; skipped: number }>(
+    '/admin/collect/staging/reject',
+    { ids, reason },
+  )
+}

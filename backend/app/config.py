@@ -197,10 +197,16 @@ class Settings(BaseSettings):
     collect_max_pages: int = 3
     collect_concurrency: int = 3
     collect_request_timeout_s: float = 20.0
-    collect_domain_allowlist: str = "shixiseng.com,www.shixiseng.com"
+    collect_domain_allowlist: str = (
+        "shixiseng.com,www.shixiseng.com,zhipin.com,www.zhipin.com,"
+        "zhaopin.com,www.zhaopin.com,fe-api.zhaopin.com"
+    )
     collect_min_description_chars: int = 40
     collect_quality_mode: str = "rule"
     industry_report_min_samples: int = 10
+    # 登录态只从环境变量读取；不落库、不写日志、不自动续期。
+    boss_cookie: str = ""
+    zhaopin_cookie: str = ""
 
     # ── B5 技能维度（2026-10-03 用户拍板「A+B」）──────────────────────────────────
     # A：把 `key_skills` 拼进**岗位向量**（`job_matcher.build_job_text`）→ 负责召回；
