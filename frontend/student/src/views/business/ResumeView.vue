@@ -54,7 +54,7 @@ function radarFromScores(scores: Record<string, any> | null | undefined): RadarO
   const values = entries.map(([, v]) => Number(v))
   const total = values.reduce((a, b) => a + b, 0)
   return {
-    indicators: entries.map(([name]) => ({ name, max: 5 })),
+    indicators: entries.map(([name]) => ({ name, max: 10 })),
     values,
     total_score: Math.round((total / values.length) * 100) / 100,
   }

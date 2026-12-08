@@ -97,7 +97,6 @@ async def node_report(state: CrawlState) -> dict:
     # Build a summarised view of the search results for the LLM
     collected = _build_collected_data(state.get("search_results", []))
     data_str = json.dumps(collected, ensure_ascii=False, indent=2)
-
     result = await report_summarizer.ainvoke({
         "data": data_str,
         "industry": state.get("industry"),

@@ -2,18 +2,17 @@
 /**
  * 引导第 4 步：匹配策略 —— 主攻岗位确认
  * 契约（冻结）：
- * - 读 localStorage 'guide.matching_results' = [{ job_profile_id, match_score }]，恰 3 项，match_score 为 0~1
+ * - 读 localStorage 'guide.matching_results' = [{ job_profile_id, match_score, analysis }]，1–3 项（后端最多给 3 条）
  * - 写 localStorage 'guide.selected_job' = { job_profile_id, title }，供第 5 步 GuideDoneView 读取
- * 缺失 / 解析失败 / 非数组 / 长度非 3 → 提示并回退到选岗页，绝不渲染破损页面。
+ * 缺失 / 解析失败 / 非数组 / 条数越界 → 提示并回退到选岗页，绝不渲染破损页面。
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
-import SectionCard from '@/components/SectionCard.vue'
-import ScoreBadge from '@/components/ScoreBadge.vue'
-import DimensionBar from '@/components/DimensionBar.vue'
+import RingGauge from '@/components/RingGauge.vue'
 import { jobsApi, type JobProfileResponse } from '@/api/jobs'
+import type { MatchAnalysis } from '@/api/matching'
 import { useJourneyStore } from '@/stores/journey'
 
 const MATCHING_KEY = 'guide.matching_results'
@@ -23,6 +22,8 @@ const SELECTED_KEY = 'guide.selected_job'
 interface MatchItem {
   job_profile_id: number
   match_score: number
+  /** 逐维对比数据：第 3 步写入，缺失时本页降级为「暂无维度对比数据」 */
+  analysis?: MatchAnalysis | null
 }
 
 interface DimensionRow {
@@ -54,14 +55,20 @@ function readMatchingResults(): MatchItem[] | null {
     const raw = localStorage.getItem(MATCHING_KEY)
     if (!raw) return null
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed) || parsed.length !== 3) return null
+    // 后端 results 为 items[:3]，岗位不足时可能只有 1–2 条：只校验区间，不要求恰 3
+    if (!Array.isArray(parsed) || parsed.length < 1 || parsed.length > 3) return null
     const items: MatchItem[] = []
     for (const row of parsed) {
       if (!isRecord(row)) return null
       const id = Number(row.job_profile_id)
       if (!Number.isFinite(id)) return null
       const score = Number(row.match_score)
-      items.push({ job_profile_id: id, match_score: Number.isFinite(score) ? score : 0 })
+      const analysis = isRecord(row.analysis) ? (row.analysis as MatchAnalysis) : null
+      items.push({
+        job_profile_id: id,
+        match_score: Number.isFinite(score) ? score : 0,
+        analysis,
+      })
     }
     return items
   } catch {
@@ -157,19 +164,13 @@ function scorePercent(matchScore: number): number {
   return Math.round((Number.isFinite(matchScore) ? matchScore : 0) * 100)
 }
 
-function ratioPercent(matchRatio: unknown): string {
-  const ratio = Number(matchRatio)
-  return `${Math.round((Number.isFinite(ratio) ? ratio : 0) * 100)}%`
-}
-
-/** m.analysis 可能整体缺失 → 全部走可选链 */
+/** 逐维对比：analysis 可能整体缺失 → 全部走可选链 */
 function dimensionRows(item: MatchItem): DimensionRow[] {
-  const analysis = (item as { analysis?: { dimension_matches?: Record<string, any> } }).analysis
-  const dimensionMatches = analysis?.dimension_matches
+  const dimensionMatches = item.analysis?.dimension_matches
   if (!isRecord(dimensionMatches)) return []
   const rows: DimensionRow[] = []
   for (const [dimKey, raw] of Object.entries(dimensionMatches)) {
-    const detail = isRecord(raw) ? raw : {}
+    const detail: Record<string, any> = isRecord(raw) ? raw : {}
     rows.push({
       dimKey,
       detail: {
@@ -188,15 +189,51 @@ function confirmStrategy(): void {
   journey.setGuideStep('done')
   void router.push('/guide/done')
 }
+
+function goBack(): void {
+  void router.push('/guide/match')
+}
+
+/** 主攻岗的六维差距：gap = user - job（统一到 0~1），按「差距最大」优先排序 */
+const gapRows = computed(() => {
+  const item = matches.value.find(m => m.job_profile_id === selectedId.value) ?? matches.value[0]
+  const dimensionMatches = item?.analysis?.dimension_matches
+  if (!dimensionMatches) return []
+  return Object.entries(dimensionMatches)
+    .map(([name, raw]) => {
+      const detail = (raw ?? {}) as unknown as Record<string, unknown>
+      const rawUser = Number(detail.user_score) || 0
+      const rawJob = Number(detail.job_score) || 0
+      // 后端维度分可能是 0~1 比例，也可能是 0~10（十分制）；用较大值判量纲后统一到 0~1
+      const scale = Math.max(rawUser, rawJob) > 1 ? 10 : 1
+      const user = rawUser / scale
+      const job = rawJob / scale
+      return { name, user, job, gap: user - job }
+    })
+    .sort((a, b) => a.gap - b.gap)
+})
+
+const selectedTitle = computed(() => {
+  if (selectedId.value == null) return ''
+  return titleOf(selectedId.value)
+})
+
+function pct(value: number): string {
+  return `${Math.round((Number.isFinite(value) ? value : 0) * 100)}%`
+}
 </script>
 
 <template>
   <div class="guide-page">
-    <header class="page-head">
-      <h2 class="guide-title">匹配策略</h2>
-      <p class="guide-desc">
-        以下 3 个岗位来自你的画像匹配结果，请选择 1 个作为主攻方向，后续策略与报告都会围绕它展开。
-      </p>
+    <header class="ghead">
+      <div>
+        <span class="u-kicker">STEP 04 / STRATEGY</span>
+        <h2 class="u-h1 gtitle">匹配策略</h2>
+        <p class="gdesc">
+          从匹配结果里选 1 个主攻方向；右侧按六维差距从大到小排序，报告会围绕它展开。
+        </p>
+      </div>
+      <button type="button" class="u-btn u-btn--sec u-btn--sm" @click="goBack">上一步</button>
     </header>
 
     <div v-if="loading" class="state-box">
@@ -205,91 +242,87 @@ function confirmStrategy(): void {
     </div>
 
     <template v-else-if="ready">
-      <SectionCard title="选择主攻岗位" subtitle="单选" no-padding>
-        <div class="job-list" role="radiogroup" aria-label="主攻岗位">
-          <div
-            v-for="m in matches"
-            :key="m.job_profile_id"
-            class="job-card"
-            :class="{ 'is-checked': selectedId === m.job_profile_id }"
-            role="radio"
-            :aria-checked="selectedId === m.job_profile_id"
-            :tabindex="selectedId === m.job_profile_id ? 0 : -1"
-            @click="selectJob(m.job_profile_id)"
-            @keydown="onCardKeydown($event, m.job_profile_id)"
-          >
-            <div class="job-head">
-              <el-checkbox
-                class="job-check"
-                :model-value="selectedId === m.job_profile_id"
-                @change="selectJob(m.job_profile_id)"
-                @click.stop
-              />
-              <h3 class="job-title">{{ titleOf(m.job_profile_id) }}</h3>
-              <ScoreBadge
-                :score="scorePercent(m.match_score)"
-                size="medium"
-                show-label
-              />
-            </div>
+      <div class="career-grid">
+        <section class="u-card pick-card">
+          <div class="card-head">
+            <h3 class="u-h3">选择主攻岗位</h3>
+            <span class="u-tag u-tag--muted">单选</span>
+          </div>
 
-            <p
-              v-if="details[m.job_profile_id]?.summary"
-              class="job-summary"
-            >
-              {{ details[m.job_profile_id]?.summary }}
-            </p>
-
+          <div class="pick-list" role="radiogroup" aria-label="主攻岗位">
             <div
-              v-if="details[m.job_profile_id]?.industry
-                || details[m.job_profile_id]?.level
-                || details[m.job_profile_id]?.salary_range
-                || details[m.job_profile_id]?.education_requirement"
-              class="job-meta"
+              v-for="m in matches"
+              :key="m.job_profile_id"
+              class="pick-item"
+              :class="{ 'is-selected': selectedId === m.job_profile_id }"
+              role="radio"
+              :aria-checked="selectedId === m.job_profile_id"
+              :tabindex="selectedId === m.job_profile_id ? 0 : -1"
+              @click="selectJob(m.job_profile_id)"
+              @keydown="onCardKeydown($event, m.job_profile_id)"
             >
-              <span v-if="details[m.job_profile_id]?.industry" class="meta-item">
-                {{ details[m.job_profile_id]?.industry }}
-              </span>
-              <span v-if="details[m.job_profile_id]?.level" class="meta-item">
-                {{ details[m.job_profile_id]?.level }}
-              </span>
-              <span v-if="details[m.job_profile_id]?.salary_range" class="meta-item">
-                {{ details[m.job_profile_id]?.salary_range }}
-              </span>
-              <span v-if="details[m.job_profile_id]?.education_requirement" class="meta-item">
-                {{ details[m.job_profile_id]?.education_requirement }}
-              </span>
-            </div>
-
-            <div v-if="dimensionRows(m).length" class="job-dims">
-              <div
-                v-for="row in dimensionRows(m)"
-                :key="row.dimKey"
-                class="dim-row"
-              >
-                <DimensionBar
-                  :label="row.dimKey"
-                  :value="row.detail.user_score"
-                  :max="Math.max(row.detail.job_score, row.detail.user_score, 0.01)"
-                  :show-value="false"
-                />
-                <span class="dim-ratio">{{ ratioPercent(row.detail.match_ratio) }}</span>
+              <span class="pick-radio" aria-hidden="true"><i v-if="selectedId === m.job_profile_id" /></span>
+              <div class="pick-main">
+                <div class="pick-head">
+                  <h4>{{ titleOf(m.job_profile_id) }}</h4>
+                  <RingGauge :value="scorePercent(m.match_score)" :size="54" label="匹配" unit="%" />
+                </div>
+                <p class="pick-meta">
+                  <template v-if="details[m.job_profile_id]">
+                    {{ details[m.job_profile_id]?.industry || '行业未标注' }}
+                    · {{ details[m.job_profile_id]?.level || '等级未标注' }}
+                    · {{ details[m.job_profile_id]?.salary_range || '薪资面议' }}
+                  </template>
+                  <template v-else>岗位详情暂时不可用</template>
+                </p>
+                <p v-if="details[m.job_profile_id]?.summary" class="pick-summary">
+                  {{ details[m.job_profile_id]?.summary }}
+                </p>
+                <p v-if="!dimensionRows(m).length" class="pick-empty">该岗位暂无维度对比数据</p>
               </div>
             </div>
-            <p v-else class="job-dims-empty">该岗位暂无维度对比数据</p>
           </div>
-        </div>
-      </SectionCard>
+        </section>
+
+        <section class="u-card u-card-pad gap-card">
+          <div class="card-head">
+            <h3 class="u-h3">六维差距排序</h3>
+            <span v-if="selectedTitle" class="u-tag u-tag--acc">{{ selectedTitle }}</span>
+          </div>
+          <p class="gap-note">按「差距最大」优先排序，不做乐观估算。</p>
+
+          <div v-if="gapRows.length" class="gap-list">
+            <div v-for="row in gapRows" :key="row.name" class="gap-row">
+              <div class="gap-top">
+                <b>{{ row.name }}</b>
+                <span class="u-tag" :class="row.gap >= 0 ? 'u-tag--ok' : 'u-tag--warn'">
+                  {{ row.gap >= 0 ? '达标' : `差 ${pct(Math.abs(row.gap))}` }}
+                </span>
+                <span class="gap-values u-num">{{ pct(row.user) }} / {{ pct(row.job) }}</span>
+              </div>
+              <div class="gap-bars" aria-hidden="true">
+                <i class="gap-user" :style="{ width: pct(row.user) }" />
+                <i class="gap-job" :style="{ left: pct(row.job) }" />
+              </div>
+            </div>
+          </div>
+          <p v-else class="gap-empty">该岗位暂无维度对比数据，无法排序。</p>
+
+          <p class="gap-foot">具体的每周补强动作由报告生成；这里只给差距与顺序，不编造计划。</p>
+        </section>
+      </div>
 
       <div class="confirm-bar">
+        <p class="confirm-hint">
+          {{ selectedTitle ? `主攻方向：${selectedTitle}` : '请选择一个岗位作为主攻方向' }}
+        </p>
         <el-button
           type="primary"
-          size="large"
-          class="confirm-btn hover-lift press-effect"
+          class="confirm-btn"
           :disabled="selectedId == null"
           @click="confirmStrategy"
         >
-          确定策略
+          确定策略，生成报告
         </el-button>
       </div>
     </template>
@@ -462,6 +495,240 @@ function confirmStrategy(): void {
   }
   .job-card {
     padding: var(--space-4);
+  }
+}
+/* ── S6：两栏（主攻岗 + 差距排序） ── */
+.guide-page {
+  padding-bottom: 76px;
+}
+.ghead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  text-align: left;
+}
+.gtitle {
+  margin: 10px 0 0;
+}
+.gdesc {
+  margin: 10px 0 0;
+  max-width: 560px;
+  font-size: 13px;
+  line-height: 1.9;
+  color: var(--ink-2);
+}
+.career-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 16px;
+  align-items: start;
+}
+.pick-card {
+  padding: 16px;
+}
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.card-head h3 {
+  margin: 0;
+}
+.pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pick-item {
+  display: flex;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 0.18s, background 0.18s, box-shadow 0.18s;
+}
+.pick-item:hover {
+  border-color: rgba(37, 99, 235, 0.3);
+}
+.pick-item.is-selected {
+  border-color: rgba(37, 99, 235, 0.5);
+  background: var(--acc-soft);
+  box-shadow: 0 8px 20px -18px rgba(37, 99, 235, 0.6);
+}
+.pick-radio {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.pick-item.is-selected .pick-radio {
+  border-color: var(--acc);
+}
+.pick-radio i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--acc);
+}
+.pick-main {
+  flex: 1;
+  min-width: 0;
+}
+.pick-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.pick-head h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.pick-meta {
+  margin: 4px 0 0;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.pick-summary {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.8;
+  color: var(--ink-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.pick-empty {
+  margin: 8px 0 0;
+  font-size: 10.5px;
+  color: var(--warn);
+}
+
+/* 差距排序 */
+.gap-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gap-note {
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.gap-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 4px;
+}
+.gap-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gap-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gap-top b {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.gap-values {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.gap-bars {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line-2);
+  overflow: hidden;
+}
+.gap-user {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--acc), var(--acc-fill));
+}
+.gap-job {
+  position: absolute;
+  top: -2px;
+  width: 2px;
+  height: 10px;
+  background: #64748b;
+}
+.gap-empty {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.gap-foot {
+  margin: auto 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-2);
+  font-size: 10.5px;
+  line-height: 1.7;
+  color: var(--ink-3);
+}
+
+/* 吸底确认 */
+.confirm-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 -14px 28px -24px rgba(16, 24, 40, 0.35);
+}
+.confirm-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.confirm-btn {
+  flex: none;
+  border-radius: var(--r-sm);
+  font-weight: 600;
+}
+
+@media (max-width: 1080px) {
+  .career-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 760px) {
+  .ghead,
+  .confirm-bar {
+    flex-direction: column;
+    align-items: stretch;
   }
 }
 </style>

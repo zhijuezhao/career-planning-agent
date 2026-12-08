@@ -30,6 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.job_agent.aggregate import (
+    _row_field,
     build_group_input,
     compute_salary_stats,
     display_title,
@@ -44,7 +45,9 @@ from app.core.skills import (
     CORE_SKILL_LIMIT,
     normalise_skills,
 )
+from app.domain.models.collect import IndustryTaxonomy, JobProfileIndustry
 from app.domain.models.job import JobRawData
+from app.domain.services.company_service import link_job_company, upsert_company
 from app.domain.services.job_persist_service import upsert_job_profile
 
 __all__ = ["AGGREGATE_PROMPT_VERSION", "aggregate_roles", "raw_row_to_dict"]
@@ -104,6 +107,7 @@ async def aggregate_roles(
     *,
     titles: set[str] | None = None,
     dry_run: bool = False,
+    min_postings: int = 0,
 ) -> dict:
     """把所有（或指定 `title_key` 的）岗位组综合成画像并落库。
 
@@ -144,6 +148,10 @@ async def aggregate_roles(
     for (title_key, level), group_rows in sorted(groups.items()):
         if not group_rows:
             stats["skipped_empty"] += 1
+            continue
+        # 用户硬规则：一个画像至少聚合 10 条岗位，否则不生成正式画像。
+        if min_postings and len(group_rows) < min_postings:
+            stats["skipped_below_min"] = stats.get("skipped_below_min", 0) + 1
             continue
         if len(group_rows) > MAX_POSTINGS_PER_GROUP:
             group_rows = group_rows[:MAX_POSTINGS_PER_GROUP]
@@ -208,6 +216,7 @@ async def aggregate_roles(
                 card_payload=card_payload,
                 portrait=portrait,
                 posting_count=len(group_rows),
+                group_rows=group_rows,
                 industry=dominant_industry,
                 industry_distribution=dict(industry_distribution),
             )
@@ -245,6 +254,7 @@ async def _upsert_group(
     card_payload: dict,
     portrait: dict,
     posting_count: int,
+    group_rows: list[dict] | None = None,
     industry: str | None = None,
     industry_distribution: dict[str, int] | None = None,
 ) -> bool:
@@ -267,8 +277,8 @@ async def _upsert_group(
     data: dict[str, Any] = {
         "title": title,
         "level": level if level else LEVEL_UNLIMITED,
-        # 薪资主值取**包络区间**（用户要求"两者都存"，中位数与原文在 salary_stats 里）
-        "salary": salary_stats.get("envelope"),
+        # 薪资主值按用户 2026-12-08 硬规则取**中位数**，包络/原文留在 salary_stats
+        "salary": salary_stats.get("median") or salary_stats.get("envelope"),
         "salary_stats": salary_stats,
         # 岗位信息：来源表格/确定性解析，模型派生流程不许覆盖（field_groups 的约定）
         # P0-1：行业来自组内原始行计数，不读模型卡里的 top_industries
@@ -301,6 +311,61 @@ async def _upsert_group(
         },
     }
     profile, _created = await upsert_job_profile(session, data)
+
+    # 保留「谁在招谁」：聚合组内的公司全部回写 job_company_links（幂等累加）。
+    seen_companies: set[str] = set()
+    for row in group_rows or []:
+        company_name = _row_field(row, "company")
+        if not company_name or str(company_name) in seen_companies:
+            continue
+        seen_companies.add(str(company_name))
+        company = await upsert_company(
+            session,
+            str(company_name),
+            industry=industry,
+            city=_row_field(row, "city"),
+        )
+        if company is not None:
+            await link_job_company(
+                session,
+                job_profile_id=profile.id,
+                company_id=company.id,
+                source=str(_row_field(row, "source") or _row_field(row, "collector") or "collect")[:20],
+                city=_row_field(row, "city"),
+                salary=_row_field(row, "salary"),
+                source_url=_row_field(row, "source_url"),
+            )
+
+    # 行业多标签：保留聚合组的行业分布，不只写 profile.industry 单值。
+    for name, count in (industry_distribution or {}).items():
+        taxonomy = (
+            await session.execute(
+                select(IndustryTaxonomy).where(IndustryTaxonomy.name == name).limit(1)
+            )
+        ).scalar_one_or_none()
+        if taxonomy is None:
+            continue
+        link = (
+            await session.execute(
+                select(JobProfileIndustry).where(
+                    JobProfileIndustry.job_profile_id == profile.id,
+                    JobProfileIndustry.industry_code == taxonomy.code,
+                )
+            )
+        ).scalar_one_or_none()
+        share = round(float(count) / max(1, posting_count), 4)
+        if link is None:
+            session.add(
+                JobProfileIndustry(
+                    job_profile_id=profile.id,
+                    industry_code=taxonomy.code,
+                    posting_count=int(count),
+                    share=share,
+                )
+            )
+        else:
+            link.posting_count = int(count)
+            link.share = share
     # 岗位向量：匹配阶段（`search_jobs_by_vector`）**只读** `job_match_embeddings`，
     # 而导入链路（persist / 聚合）原本**从不写它** —— 原来只有管理员手动新建或
     # `POST /admin/jobs/{id}/re-embed` 才会写。结果：导入 87 条画像、向量表 0 行，

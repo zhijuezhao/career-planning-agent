@@ -95,12 +95,15 @@ async def save_chat_message(
     tokens_used: int = 0,
     model_used: str | None = None,
     viz: list[dict] | None = None,
+    sources: list[dict] | None = None,
 ) -> ChatMessage:
     """落库一条消息。
 
     Args:
         viz: C1 的可视化载荷（**列表**，契约见 ``app/core/chat/viz.py``）。
             刷新会话后图表要能恢复，所以必须落库 —— 这正是加这一列的原因。
+        sources: #21 的引用溯源载荷（**列表**，契约见 ``app/core/chat/sources.py``）。
+            没有依据时传 None（老数据也是 NULL，读的时候按空数组处理）。
     """
     msg = ChatMessage(
         session_id=session_id,
@@ -109,6 +112,7 @@ async def save_chat_message(
         tokens_used=tokens_used,
         model_used=model_used,
         viz=viz,
+        sources=sources,
     )
     session.add(msg)
     await session.flush()

@@ -21,7 +21,7 @@ import { useJourneyStore } from '@/stores/journey'
 const MATCHING_RESULTS_KEY = 'guide.matching_results'
 /** 冻结契约：策略步骤（step 4）写入的主攻岗位 */
 const SELECTED_JOB_KEY = 'guide.selected_job'
-/** 后端要求 matching_results 恰 3 项，否则 422 */
+/** 后端要求 matching_results 恰 3 项，否则 422（reports.py:60） */
 const REQUIRED_MATCH_COUNT = 3
 
 interface SelectedJob {
@@ -220,10 +220,16 @@ async function generate(): Promise<void> {
   error.value = ''
   snapshotMissing.value = false
 
-  // 完整性守门：后端只接受恰 3 项，不满足时直接回选岗步骤，不发请求
-  if (results.value.length !== REQUIRED_MATCH_COUNT) {
-    ElMessage.warning('匹配数据缺失，请回到选岗步骤')
+  // 完整性守门：后端只接受恰 3 项。0 项 → 回选岗；1–2 项 → 明确告知缺多少，不静默失败、不只发一个必 422 的请求
+  if (results.value.length === 0) {
+    ElMessage.warning('还没有匹配结果，请回到选岗步骤')
     router.push('/guide/match')
+    return
+  }
+  if (results.value.length !== REQUIRED_MATCH_COUNT) {
+    error.value =
+      `报告需要 ${REQUIRED_MATCH_COUNT} 个对标岗位，本次匹配只产生了 ${results.value.length} 个。` +
+      '请回到选岗步骤重新匹配；若岗位库不足，需等管理员补充岗位后再生成。'
     return
   }
 
@@ -250,6 +256,13 @@ async function generate(): Promise<void> {
     })
     journey.markWelcomeSeen()
     journey.setGuideStep('done')
+    // 报告已生成：清掉本轮匹配缓存，避免下一次旅程复用旧岗位（B21）
+    try {
+      localStorage.removeItem(MATCHING_RESULTS_KEY)
+      localStorage.removeItem(SELECTED_JOB_KEY)
+    } catch {
+      /* 隐私模式等场景忽略 */
+    }
     try {
       await journey.fetchStatus()   // 与服务端对齐；失败不阻塞跳转
     } catch {
@@ -260,7 +273,12 @@ async function generate(): Promise<void> {
   } catch (err) {
     // api/request.ts 的响应拦截器已对非 401 错误统一 toast，
     // 这里只落内联错误，避免同一次失败被提示两次
-    error.value = extractDetail(err) || '报告生成失败，请重试'
+    const e = err as { code?: string; message?: string } | null
+    const isTimeout = e?.code === 'ECONNABORTED'
+      || (typeof e?.message === 'string' && /timeout/i.test(e.message))
+    error.value = isTimeout
+      ? '生成请求超时。报告可能仍在后台生成，可稍后到「职业报告」查看；若没有，请重新点一次生成。'
+      : (extractDetail(err) || '报告生成失败，请重试')
   } finally {
     generating.value = false
   }
@@ -269,13 +287,21 @@ async function generate(): Promise<void> {
 function goMatch(): void {
   router.push('/guide/match')
 }
+
+function goCareer(): void {
+  router.push('/guide/career')
+}
 </script>
 
 <template>
   <div class="guide-page">
-    <header class="page-head">
-      <h2 class="guide-title">生成报告</h2>
-      <p class="guide-desc">确认画像快照与选岗结果后，一键生成你的职业规划报告。</p>
+    <header class="ghead">
+      <div>
+        <span class="u-kicker">STEP 05 / REPORT</span>
+        <h2 class="u-h1 gtitle">生成报告</h2>
+        <p class="gdesc">确认画像快照与选岗结果后，一键生成你的职业规划报告。</p>
+      </div>
+      <button type="button" class="u-btn u-btn--sec u-btn--sm" @click="goCareer">上一步</button>
     </header>
 
     <div v-if="loading" class="state-box">
@@ -339,6 +365,14 @@ function goMatch(): void {
       <div v-if="error" class="error-box">
         <p class="error-text">{{ error }}</p>
         <router-link v-if="snapshotMissing" class="go-link" to="/guide/parse">回到画像解析</router-link>
+        <button
+          v-else-if="results.length && results.length !== REQUIRED_MATCH_COUNT"
+          type="button"
+          class="go-link go-link--btn"
+          @click="goMatch"
+        >
+          回到选岗步骤重新匹配
+        </button>
       </div>
 
       <div class="generate-bar">
@@ -347,11 +381,18 @@ function goMatch(): void {
           size="large"
           class="generate-btn hover-lift press-effect"
           :loading="generating"
+          :disabled="results.length !== REQUIRED_MATCH_COUNT"
           @click="generate"
         >
-          生成报告
+          {{ generating ? '正在生成…' : '生成报告' }}
         </el-button>
-        <p class="generate-hint">生成后可在成果区查看并下载报告全文。</p>
+        <p v-if="generating" class="generate-hint">
+          通常需要 1–2 分钟，请保持页面打开；超时后报告也可能仍在后台生成。
+        </p>
+        <p v-else-if="results.length && results.length !== REQUIRED_MATCH_COUNT" class="generate-hint is-warn">
+          当前只有 {{ results.length }} 个对标岗位，需 {{ REQUIRED_MATCH_COUNT }} 个才能生成。
+        </p>
+        <p v-else class="generate-hint">生成后可在成果区查看并导出报告全文。</p>
       </div>
     </template>
   </div>
@@ -544,6 +585,14 @@ function goMatch(): void {
 .go-link:hover {
   opacity: 0.85;
 }
+.go-link--btn {
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+.generate-hint.is-warn {
+  color: var(--c-warning);
+}
 
 @media (max-width: 768px) {
   .guide-title {
@@ -551,6 +600,44 @@ function goMatch(): void {
   }
   .meta-grid {
     grid-template-columns: 1fr;
+  }
+}
+/* ── S6：页头与吸底生成栏 ── */
+.guide-page {
+  padding-bottom: 76px;
+}
+.ghead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  text-align: left;
+}
+.gtitle {
+  margin: 10px 0 0;
+}
+.gdesc {
+  margin: 10px 0 0;
+  max-width: 560px;
+  font-size: 13px;
+  line-height: 1.9;
+  color: var(--ink-2);
+}
+.generate-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  margin-top: 4px;
+  padding: 14px 18px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 -14px 28px -24px rgba(16, 24, 40, 0.35);
+}
+@media (max-width: 760px) {
+  .ghead {
+    flex-direction: column;
   }
 }
 </style>

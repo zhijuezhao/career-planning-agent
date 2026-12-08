@@ -1,0 +1,580 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>细节 Demo 02 · 六维证据雷达</title>
+<style>
+:root{
+  --page:#FBFCFE;
+  --ink:#0D1220; --ink2:#4A5568; --ink3:#96A1B4;
+  --line:#E6ECF5; --line2:#F1F5FB;
+  --font:'Inter','PingFang SC','Microsoft YaHei',system-ui,sans-serif;
+  --mono:'JetBrains Mono','SFMono-Regular',Consolas,monospace;
+  --spring:cubic-bezier(.22,1.1,.28,1);
+}
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+html,body{min-height:100%}
+body{background:var(--page);color:var(--ink);font-family:var(--font);font-size:14px;
+  -webkit-font-smoothing:antialiased;overflow-x:hidden}
+button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+a{color:inherit;text-decoration:none}
+
+/* 页面背景 */
+#bg{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+#bg .dots{position:absolute;inset:0;background-image:radial-gradient(rgba(16,24,40,.065) 1px,transparent 1px);
+  background-size:26px 26px;
+  -webkit-mask-image:radial-gradient(ellipse 76% 70% at 52% 32%,#000 26%,transparent 88%);
+  mask-image:radial-gradient(ellipse 76% 70% at 52% 32%,#000 26%,transparent 88%)}
+#bg .g1{position:absolute;width:700px;height:560px;left:-14%;top:-16%;border-radius:50%;filter:blur(90px);
+  background:radial-gradient(circle,rgba(14,165,233,.20),transparent 68%)}
+#bg .g2{position:absolute;width:640px;height:520px;right:-12%;top:-4%;border-radius:50%;filter:blur(90px);
+  background:radial-gradient(circle,rgba(163,230,53,.16),transparent 70%)}
+#bg .g3{position:absolute;width:720px;height:500px;left:24%;bottom:-36%;border-radius:50%;filter:blur(90px);
+  background:radial-gradient(circle,rgba(45,212,191,.12),transparent 72%)}
+
+.wrap{position:relative;z-index:1;max-width:1240px;margin:0 auto;padding:22px 26px 60px}
+
+/* 顶栏 */
+.nav{display:flex;align-items:center;gap:18px;padding:6px 2px 30px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:14.5px}
+.brand .mark{width:26px;height:26px;border-radius:9px;background:linear-gradient(135deg,#22D3EE,#A3E635);
+  box-shadow:0 10px 22px -12px rgba(34,211,238,.8)}
+.nav .tag{font-size:10px;letter-spacing:.14em;color:var(--ink3);font-family:var(--mono)}
+.nav .r{margin-left:auto;display:flex;gap:8px;align-items:center}
+.nlink{height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:#fff;
+  display:inline-flex;align-items:center;font-size:11.5px;color:var(--ink2);transition:.2s;white-space:nowrap}
+.nlink:hover{border-color:#0EA5E9;color:#0EA5E9}
+
+/* 标题区 */
+.head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:20px}
+.kicker{display:inline-flex;align-items:center;gap:8px;font-size:10.5px;letter-spacing:.18em;
+  text-transform:uppercase;color:#0EA5E9;font-weight:650}
+.kicker::before{content:'';width:22px;height:1px;background:#0EA5E9}
+h1{margin-top:12px;font-size:30px;letter-spacing:-.02em;font-weight:750}
+h1 em{font-style:normal;color:#0EA5E9}
+.sub{margin-top:8px;font-size:12px;line-height:1.8;color:var(--ink2);max-width:620px}
+.sub code{font-family:var(--mono);font-size:11px;background:#EEF4FB;padding:2px 5px;border-radius:4px}
+.themebtn{height:34px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:#fff;
+  font-size:11.5px;color:var(--ink2);display:inline-flex;align-items:center;gap:7px;transition:.2s}
+.themebtn:hover{border-color:#CBD8E6;color:var(--ink)}
+
+/* ── 雷达板 ─────────────────────────────── */
+.board{
+  position:relative;border-radius:20px;overflow:hidden;isolation:isolate;
+  background:
+    radial-gradient(720px 460px at 34% 26%, color-mix(in srgb, var(--acc) 12%, transparent), transparent 70%),
+    radial-gradient(560px 420px at 84% 88%, color-mix(in srgb, var(--acc2) 10%, transparent), transparent 72%),
+    linear-gradient(160deg, var(--b1), var(--b2));
+  border:1px solid var(--bline);
+  box-shadow:0 2px 3px rgba(12,20,36,.06),0 34px 70px -40px rgba(12,20,36,.45);
+  color:var(--txt);
+  transition:background .4s,color .3s,border-color .3s;
+  display:grid;grid-template-columns:minmax(0,1fr) 306px;
+  min-height:558px;
+}
+/* 主题变量（挂在 .board 上，切换只换板子） */
+.board{
+  --b1:#070B13; --b2:#0C1524; --bline:rgba(120,170,230,.22);
+  --txt:#E9F1FC; --mut:#7F93AD; --faint:#5C6F89;
+  --grid:rgba(126,170,225,.16); --ring:rgba(126,180,240,.20);
+  --acc:#22D3EE; --acc2:#A3E635; --warn:#FB7185; --ok:#34D399;
+  --dock:rgba(12,22,38,.72); --dockline:rgba(120,170,230,.20);
+  --chip:rgba(255,255,255,.05);
+}
+.board[data-theme="light"]{
+  --b1:#FFFFFF; --b2:#EFF6FF; --bline:#DDE8F6;
+  --txt:#0B1524; --mut:#516578; --faint:#7D93AB;
+  --grid:rgba(14,60,120,.14); --ring:rgba(14,70,140,.24);
+  --acc:#0284C7; --acc2:#0D9488; --warn:#DC2626; --ok:#047857;
+  --dock:rgba(255,255,255,.92); --dockline:#DCE7F3;
+  --chip:rgba(6,60,120,.035);
+}
+.board[data-theme="light"] #scoreGrad stop:nth-child(1){stop-opacity:.36}
+.board[data-theme="light"] #scoreGrad stop:nth-child(2){stop-opacity:.18}
+.board[data-theme="light"] .bandPoly{opacity:.10}
+
+/* 左上角标题 */
+.board .bh{position:absolute;left:26px;top:22px;z-index:4;pointer-events:none}
+.board .bh h2{font-size:13px;font-weight:650;letter-spacing:.01em;color:var(--txt)}
+.board .bh .lg{display:flex;gap:14px;margin-top:10px;font-size:9.5px;color:var(--mut);align-items:center}
+.lg i{display:inline-block;vertical-align:middle;margin-right:5px}
+.lg .s1{width:14px;height:8px;border-radius:2px;background:linear-gradient(90deg,var(--acc),var(--acc2));opacity:.85}
+.lg .s2{width:14px;height:0;border-top:1.5px dashed var(--faint)}
+.lg .s3{width:14px;height:7px;border-radius:2px;background:var(--acc);opacity:.16}
+
+/* 右上角指标 */
+.board .bh2{position:absolute;right:322px;top:24px;z-index:4;text-align:right;pointer-events:none}
+.bh2 .big{font:700 26px/1 var(--mono);letter-spacing:-.03em;color:var(--txt)}
+.bh2 .big i{font:500 10px var(--font);color:var(--mut);margin-left:4px}
+.bh2 .cap{font-size:9.5px;color:var(--mut);margin-top:6px;letter-spacing:.08em}
+
+/* 图形区 */
+.chartWrap{position:relative;padding:12px 18px 18px;min-width:0;display:flex;align-items:center;justify-content:center}
+.chartWrap svg{display:block;width:616px;max-width:100%;height:auto}
+#scoreGrad stop:nth-child(1){stop-color:var(--acc);stop-opacity:.42}
+#scoreGrad stop:nth-child(2){stop-color:var(--acc2);stop-opacity:.14}
+#sweepGrad stop:nth-child(1){stop-color:var(--acc);stop-opacity:.22}
+#sweepGrad stop:nth-child(2){stop-color:var(--acc);stop-opacity:0}
+.radar{position:relative;z-index:2}
+/* 扫描 */
+.sweepG{animation:sweep 10s linear infinite;transform-origin:280px 238px}
+@keyframes sweep{to{transform:rotate(360deg)}}
+/* 网格 */
+.hexGrid{fill:none;stroke:var(--grid);stroke-width:1}
+.hexGrid.outer{stroke:var(--ring)}
+.ticks{stroke:var(--grid);stroke-width:1}
+.tickTxt{fill:var(--faint);font:8px var(--mono);text-anchor:middle}
+.axis{stroke:var(--grid);stroke-width:1}
+.axisLit{stroke:var(--acc);stroke-width:1.6;opacity:0;transition:opacity .25s}
+/* 扇形热区 */
+.sector{fill:var(--acc);opacity:0;transition:opacity .28s ease;cursor:pointer}
+.board[data-hover] .sector[data-i]:hover{opacity:.10}
+.sectorOn{opacity:.12}
+/* 外弧 */
+.arcSeg{fill:none;stroke:var(--ring);stroke-width:1.5;transition:stroke .3s,opacity .3s,stroke-width .3s}
+.arcSegOn{stroke:var(--acc);stroke-width:3;filter:drop-shadow(0 0 6px color-mix(in srgb,var(--acc) 70%,transparent))}
+/* 多边形 */
+.bandPoly{fill:var(--acc);opacity:.07;stroke:none}
+.reqPoly{fill:none;stroke:var(--faint);stroke-width:1.2;stroke-dasharray:4 4;opacity:.8}
+.scorePoly{fill:url(#scoreGrad);stroke:var(--acc);stroke-width:1.9;
+  filter:drop-shadow(0 0 10px color-mix(in srgb,var(--acc) 55%,transparent));
+  transform-origin:280px 238px;animation:radarIn .85s var(--spring) both}
+@keyframes radarIn{from{transform:scale(.55);opacity:0}to{transform:scale(1);opacity:1}}
+.dot{fill:var(--acc);transition:r .25s var(--spring),opacity .25s}
+.dotHalo{fill:var(--acc);opacity:.22;transition:r .3s,opacity .3s}
+.dotOn{opacity:1}
+.radar.dimming .dot,.radar.dimming .dotHalo{opacity:.45}
+.radar.dimming .dotOn,.radar.dimming .dotHaloOn{opacity:1}
+/* 标签 */
+.lbl{transition:opacity .25s}
+.lblName{fill:var(--mut);font:500 9.5px var(--font);letter-spacing:.02em}
+.lblVal{fill:var(--txt);font:600 11px var(--mono)}
+.lblDelta{font:600 8px var(--mono);fill:var(--mut)}
+.lblOn .lblName{fill:var(--txt);font-weight:600}
+.lblOn .lblVal{fill:var(--acc)}
+.radar.dimming .lbl:not(.lblOn){opacity:.5}
+/* 中心 */
+.center{fill:var(--mut);font:8.5px var(--mono);text-anchor:middle;letter-spacing:.1em}
+
+/* 右侧证据 dock：绝对留给证据，永不遮挡图形 */
+.dock{position:relative;border-left:1px solid var(--dockline);
+  background:var(--dock);backdrop-filter:blur(14px) saturate(130%);
+  padding:24px 20px 22px;display:flex;flex-direction:column;min-width:0;min-height:558px}
+.dock .dh{font-size:9.5px;letter-spacing:.16em;color:var(--mut);font-family:var(--mono)}
+.dock .dsub{margin-top:6px;font-size:10px;color:var(--faint);line-height:1.6}
+.dock .dstate{margin-top:10px;display:inline-flex;align-items:center;gap:6px;align-self:flex-start;
+  height:22px;padding:0 8px;border-radius:6px;background:var(--chip);border:1px solid var(--dockline);
+  font-size:9.5px;color:var(--mut);font-family:var(--mono)}
+.dock .dstate i{width:5px;height:5px;border-radius:50%;background:var(--acc);box-shadow:0 0 8px var(--acc)}
+.evPanel{position:absolute;left:16px;right:16px;top:118px;bottom:18px;
+  display:flex;flex-direction:column;
+  border:1px solid var(--dockline);border-radius:13px;background:var(--chip);
+  padding:16px 15px 14px;
+  transition:top .4s var(--spring)}
+#evBody{display:flex;flex-direction:column;flex:1;min-height:0}
+.evPanel .bar{position:absolute;left:0;top:0;bottom:0;width:3px;border-radius:13px 0 0 13px;
+  background:linear-gradient(180deg,var(--acc),var(--acc2))}
+.evPanel .notch{position:absolute;left:-6px;top:var(--ny,50%);width:10px;height:10px;
+  transform:translateY(-50%) rotate(45deg);background:var(--dock);border-left:1px solid var(--dockline);
+  border-bottom:1px solid var(--dockline);transition:top .38s var(--spring)}
+.evHead{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.evHead .dn{font-size:15px;font-weight:700;letter-spacing:-.01em}
+.evHead .de{margin-top:4px;font:8.5px var(--mono);letter-spacing:.14em;color:var(--faint);text-transform:uppercase}
+.evHead .sc{font:700 22px/1 var(--mono);color:var(--acc);white-space:nowrap}
+.evHead .sc i{font:500 9px var(--font);color:var(--mut);margin-left:2px}
+.evMeta{margin-top:12px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.chipx{height:20px;padding:0 7px;border-radius:6px;display:inline-flex;align-items:center;gap:4px;
+  font-size:9px;background:var(--chip);border:1px solid var(--dockline);color:var(--mut)}
+.chipx.up{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 34%,transparent)}
+.chipx.down{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 34%,transparent)}
+.evList{margin-top:13px;display:flex;flex-direction:column;gap:9px;flex:1}
+.evi{display:flex;gap:9px;padding-bottom:9px;border-bottom:1px dashed var(--dockline)}
+.evi:last-child{border-bottom:0;padding-bottom:0}
+.evi .k{flex:none;height:17px;padding:0 6px;border-radius:4px;background:color-mix(in srgb,var(--acc) 14%,transparent);
+  color:var(--acc);font-size:8.5px;display:inline-flex;align-items:center;letter-spacing:.06em}
+.evi .t{font-size:10.5px;line-height:1.72;color:var(--txt);opacity:.9}
+.evFoot{margin-top:10px;padding-top:10px;border-top:1px solid var(--dockline);
+  font-size:9px;color:var(--faint);line-height:1.7;display:flex;justify-content:space-between;gap:8px}
+.evFoot b{color:var(--mut);font-weight:600}
+
+/* 板脚 */
+.bfoot{grid-column:1 / -1;display:flex;align-items:center;gap:10px;padding:11px 22px;
+  border-top:1px solid var(--dockline);font-size:9.5px;color:var(--faint);font-family:var(--mono)}
+.bfoot .doti{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.bfoot .sp{flex:1}
+.bfoot b{color:var(--mut);font-weight:600}
+
+/* 说明区 */
+.notes{display:grid;grid-template-columns:1.05fr .95fr;gap:16px;margin-top:18px}
+.note{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;
+  box-shadow:0 1px 2px rgba(16,24,40,.04),0 14px 34px -26px rgba(16,24,40,.25)}
+.note h3{font-size:12px;margin-bottom:9px}
+.note ul{margin:0;padding-left:14px;color:var(--ink2);font-size:11.5px;line-height:1.95}
+.note li::marker{color:#0EA5E9}
+.note li b{color:var(--ink)}
+.hint{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.hint span{font-size:9.5px;font-family:var(--mono);color:var(--ink3);background:#F6F9FD;border:1px solid var(--line2);
+  border-radius:5px;padding:4px 7px}
+@media(max-width:1080px){
+  .board{grid-template-columns:1fr}
+  .dock{border-left:0;border-top:1px solid var(--dockline);padding-top:20px}
+  .bh2{right:26px}
+  .notes{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<div id="bg"><div class="dots"></div><div class="g1"></div><div class="g2"></div><div class="g3"></div></div>
+
+<div class="wrap">
+  <div class="nav">
+    <div class="brand"><span class="mark"></span>CareerAgent</div>
+    <span class="tag">DETAIL 02 / EVIDENCE RADAR</span>
+    <div class="r">
+      <a class="nlink" href="index.html">← 三套方案</a>
+      <a class="nlink" href="detail-1-cards.html">← 卡组细节</a>
+    </div>
+  </div>
+
+  <div class="head">
+    <div>
+      <span class="kicker">Six-dimension radar</span>
+      <h1>悬浮看<em>扇形</em>，证据看<em>侧栏</em>。</h1>
+      <p class="sub">不再用「从中心拉一条线」的高亮方式：整块 60° 扇区点亮、外弧同步发光、数据点脉冲；证据固定落在右侧预留区，面板纵向跟随该维度顶点，<b>永不覆盖六维图</b>。</p>
+    </div>
+    <button class="themebtn" id="themeBtn">◐ 切换到亮色板</button>
+  </div>
+
+  <div class="board" id="board">
+    <div class="bh">
+      <h2>六维能力 · 证据雷达</h2>
+      <div class="lg">
+        <span><i class="s1"></i>你的分数</span>
+        <span><i class="s2"></i>岗位要求</span>
+        <span><i class="s3"></i>证据区间</span>
+      </div>
+    </div>
+    <div class="bh2">
+      <div class="big" id="total">7.9<i>/10</i></div>
+      <div class="cap">加权总分 · 14 条可溯源证据</div>
+    </div>
+
+    <div class="chartWrap">
+      <div class="radar" id="radar">
+        <svg viewBox="0 0 560 500" role="img" aria-label="六维能力雷达">
+          <defs>
+            <linearGradient id="scoreGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="var(--acc)" stop-opacity=".42"/>
+              <stop offset="100%" stop-color="var(--acc2)" stop-opacity=".14"/>
+            </linearGradient>
+            <linearGradient id="sweepGrad" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="var(--acc)" stop-opacity=".22"/>
+              <stop offset="100%" stop-color="var(--acc)" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <g class="sweepG"><path id="sweepPath" fill="url(#sweepGrad)"/></g>
+        </svg>
+      </div>
+    </div>
+
+    <div class="dock">
+      <div class="dh">EVIDENCE DOCK</div>
+      <div class="dsub">证据固定在留白区，随维度纵向对位。<br />点击可钉住，移开不丢失。</div>
+      <div class="dstate"><i></i><span id="dstate">已钉住 · 后端接口</span></div>
+      <div class="evPanel" id="evPanel">
+        <div class="bar"></div><div class="notch"></div>
+        <div id="evBody"></div>
+      </div>
+    </div>
+
+    <div class="bfoot">
+      <span class="doti"></span>快照 #a3f91c2e · 2026-11-19
+      <span class="sp"></span>
+      <span><b>评分口径</b> 十维量表 v2</span>
+      <span><b>证据</b> 14 条</span>
+      <span><b>缺口</b> 1 维 ≥1.0</span>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note">
+      <h3>这次改了什么</h3>
+      <ul>
+        <li>高亮从「轴线 + 顶点连线」改为 <b>60° 扇区面</b> + 外弧光带，视觉上不会出现一条突兀的直线。</li>
+        <li>数据点从 3px 放大到 5.5px 并带呼吸光环，鼠标热区扩到 22px，<b>手感更稳</b>。</li>
+        <li>证据卡固定在右侧 306px 预留栏，纵向跟随顶点位置（带三角指示），<b>几何上不可能遮挡图形</b>。</li>
+        <li>悬浮未命中扇区时回到「钉住」的维度，移开也不会闪空。</li>
+      </ul>
+      <div class="hint"><span>sector hover</span><span>dock pinned</span><span>no-axis-line</span></div>
+    </div>
+    <div class="note">
+      <h3>技术上怎么接</h3>
+      <ul>
+        <li>图形由 SVG 现绘，扇区是 6 条 <code>path</code>，命中检测用原生 <code>mouseenter</code>，不依赖图库。</li>
+        <li>颜色全部走 CSS 变量（<code>--acc / --acc2</code>），换皮肤只改变量，不动 JS。</li>
+        <li>替换现有 <code>RadarChart.vue</code> 时：<code>props: dims / hovered / pinned</code>，emit <code>select</code> 即可。</li>
+        <li>右侧证据栏建议做成组件 <code>EvidenceDock</code>，由父级传当前维度，位置由顶点 y 计算。</li>
+      </ul>
+      <div class="hint"><span>SVG</span><span>CSS vars</span><span>Vue 可直搬</span></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const DIMS = [
+  {name:'前端工程', en:'FRONTEND', score:8.4, req:8.0, min:7.6, max:8.9, ev:[
+    {k:'项目', t:'学生求职 Agent 主导前端重构：Vue3 + TS + 12 个组件封装'},
+    {k:'项目', t:'ECharts 六维雷达与看板联动，解决默认样式边界问题'},
+    {k:'实习', t:'SaaS 前端 3 个月：组件库迁移与响应式适配'}]},
+  {name:'AI 应用', en:'AI APP', score:7.2, req:7.5, min:6.4, max:7.9, ev:[
+    {k:'项目', t:'RAG 检索链路：分块、召回、重排参数可复现'},
+    {k:'项目', t:'LangGraph 状态机编排多 Agent，含失败回退'}]},
+  {name:'后端接口', en:'BACKEND', score:6.8, req:8.0, min:5.9, max:7.4, ev:[
+    {k:'项目', t:'FastAPI 6 个端点，字段级契约文档与错误码表'},
+    {k:'实践', t:'压测一次小服务，保留 OPS 与错误率数据'}]},
+  {name:'工程规范', en:'QUALITY', score:7.9, req:7.0, min:7.2, max:8.4, ev:[
+    {k:'项目', t:'提交前 ESLint + typecheck 钩子，无 any 泄漏'},
+    {k:'实践', t:'组件目录分层与命名约定，README 可交接'}]},
+  {name:'协作沟通', en:'COLLAB', score:7.1, req:7.5, min:6.3, max:7.8, ev:[
+    {k:'实习', t:'接口契约对齐会 4 次，输出对齐文档'},
+    {k:'实践', t:'把技术结论讲给非技术同学听懂'}]},
+  {name:'学习迁移', en:'LEARNING', score:8.1, req:7.0, min:7.4, max:8.7, ev:[
+    {k:'项目', t:'物联网专业跨到 AI 应用开发，自学路径可复盘'},
+    {k:'竞赛', t:'校级创新大赛二等奖，方案从 0 到 1'}]}
+];
+
+const NS='http://www.w3.org/2000/svg';
+const svg = document.querySelector('#radar svg');
+const board = document.getElementById('board');
+const panel = document.getElementById('evPanel');
+const evBody = document.getElementById('evBody');
+const CX=280, CY=238, R=158;
+
+const pt=(i,r)=>{const a=(-90+i*60)*Math.PI/180; return [CX+r*Math.cos(a), CY+r*Math.sin(a)];};
+const poly=(rs)=>DIMS.map((d,i)=>pt(i,rs[i]).map(n=>n.toFixed(1)).join(',')).join(' ');
+
+/* 扫描扇 */
+(function(){
+  const p=document.getElementById('sweepPath');
+  const [x0,y0]=[CX,CY];
+  const a1=(-16)*Math.PI/180, a2=(16)*Math.PI/180;
+  const r=R*1.02;
+  p.setAttribute('d',`M ${x0} ${y0} L ${x0+r*Math.cos(a1)} ${y0+r*Math.sin(a1)} A ${r} ${r} 0 0 1 ${x0+r*Math.cos(a2)} ${y0+r*Math.sin(a2)} Z`);
+})();
+
+/* 网格 */
+[1,2,3,4,5].forEach(k=>{
+  const poly1=document.createElementNS(NS,'polygon');
+  poly1.setAttribute('points',poly(DIMS.map(()=>R*k/5)));
+  poly1.setAttribute('class','hexGrid'+(k===5?' outer':''));
+  svg.appendChild(poly1);
+});
+/* 刻度：只在上方一条轴上标 2/4/6/8/10，避免四周文字噪音 */
+for(let k=1;k<=5;k++){
+  const t=document.createElementNS(NS,'text');
+  t.setAttribute('x',CX+7); t.setAttribute('y',CY-R*k/5-2);
+  t.setAttribute('class','tickTxt');
+  t.textContent = String(k*2);
+  svg.appendChild(t);
+}
+
+/* 轴 + 外弧 + 扇区热区 */
+DIMS.forEach((d,i)=>{
+  const [x,y]=pt(i,R);
+  const axis=document.createElementNS(NS,'line');
+  axis.setAttribute('x1',CX);axis.setAttribute('y1',CY);axis.setAttribute('x2',x);axis.setAttribute('y2',y);
+  axis.setAttribute('class','axis'); svg.appendChild(axis);
+
+  const lit=document.createElementNS(NS,'line');
+  lit.setAttribute('x1',CX);lit.setAttribute('y1',CY);lit.setAttribute('x2',x);lit.setAttribute('y2',y);
+  lit.setAttribute('class','axisLit'); lit.dataset.axis=i; svg.appendChild(lit);
+
+  // 外弧：每维 56°，留 4° 缝
+  const a1=(i*60-28-90)*Math.PI/180, a2=(i*60+28-90)*Math.PI/180, r=R+9;
+  const arc=document.createElementNS(NS,'path');
+  arc.setAttribute('d',`M ${CX+r*Math.cos(a1)} ${CY+r*Math.sin(a1)} A ${r} ${r} 0 0 1 ${CX+r*Math.cos(a2)} ${CY+r*Math.sin(a2)}`);
+  arc.setAttribute('class','arcSeg'); arc.dataset.i=i; svg.appendChild(arc);
+
+  // 扇区热区（±30°），fill 由 CSS 控制透明度
+  const s1=(i*60-30-90)*Math.PI/180, s2=(i*60+30-90)*Math.PI/180, sr=R*1.14;
+  const sec=document.createElementNS(NS,'path');
+  sec.setAttribute('d',`M ${CX} ${CY} L ${CX+sr*Math.cos(s1)} ${CY+sr*Math.sin(s1)} A ${sr} ${sr} 0 0 1 ${CX+sr*Math.cos(s2)} ${CY+sr*Math.sin(s2)} Z`);
+  sec.setAttribute('class','sector'); sec.dataset.i=i;
+  sec.style.opacity='0';
+  svg.appendChild(sec);
+  sec.addEventListener('mouseenter',()=>hover(i));
+});
+
+/* 证据区间 */
+const band=document.createElementNS(NS,'polygon');
+band.setAttribute('points',poly(DIMS.map(d=>R*d.min/10)));
+band.setAttribute('class','bandPoly'); svg.appendChild(band);
+
+/* 岗位要求 */
+const req=document.createElementNS(NS,'polygon');
+req.setAttribute('points',poly(DIMS.map(d=>R*d.req/10)));
+req.setAttribute('class','reqPoly'); svg.appendChild(req);
+
+/* 分数 */
+const score=document.createElementNS(NS,'polygon');
+score.setAttribute('points',poly(DIMS.map(d=>R*d.score/10)));
+score.setAttribute('class','scorePoly'); svg.appendChild(score);
+
+/* 点 + 光环 + 标签 */
+DIMS.forEach((d,i)=>{
+  const [x,y]=pt(i,R*d.score/10);
+  const [lx,ly]=pt(i,R+20);
+  const [vx,vy]=pt(i,R+38);
+
+  const halo=document.createElementNS(NS,'circle');
+  halo.setAttribute('cx',x);halo.setAttribute('cy',y);halo.setAttribute('r','10');
+  halo.setAttribute('class','dotHalo');halo.dataset.i=i;halo.style.opacity='.18';
+  svg.appendChild(halo);
+
+  const dot=document.createElementNS(NS,'circle');
+  dot.setAttribute('cx',x);dot.setAttribute('cy',y);dot.setAttribute('r','5.5');
+  dot.setAttribute('class','dot');dot.dataset.i=i;
+  dot.style.cursor='pointer';
+  dot.addEventListener('mouseenter',()=>hover(i));
+  svg.appendChild(dot);
+
+  const g=document.createElementNS(NS,'g');
+  g.setAttribute('class','lbl'); g.dataset.i=i;
+  const cos=Math.cos((-90+i*60)*Math.PI/180);
+  const anchor = cos>0.25?'start':(cos<-0.25?'end':'middle');
+  const bx = cos>0.25 ? lx+10 : (cos<-0.25 ? lx-10 : lx);
+
+  // 名称 + 分数同一行，避免互相压字
+  const t1=document.createElementNS(NS,'text');
+  t1.setAttribute('x',bx);t1.setAttribute('y',ly+3);
+  t1.setAttribute('text-anchor',anchor);
+  t1.setAttribute('class','lblName');
+  const sp=document.createElementNS(NS,'tspan');
+  sp.setAttribute('dx','5'); sp.setAttribute('class','lblVal'); sp.setAttribute('dy','0');
+  sp.textContent=d.score.toFixed(1);
+  t1.textContent=d.name;
+  t1.appendChild(sp);
+
+  const dt=d.score-d.req;
+  const t3=document.createElementNS(NS,'text');
+  t3.setAttribute('x',bx);t3.setAttribute('y',ly+17);
+  t3.setAttribute('text-anchor',anchor);
+  t3.setAttribute('class','lblDelta');
+  t3.style.fill = dt>=0 ? 'var(--ok)' : 'var(--warn)';
+  t3.textContent = '要求 '+d.req.toFixed(1)+' / '+(dt>=0?'+':'')+dt.toFixed(1);
+
+  g.appendChild(t1);g.appendChild(t3);
+  g.style.cursor='pointer';
+  g.addEventListener('mouseenter',()=>hover(i));
+  svg.appendChild(g);
+});
+
+/* 中心 */
+const ctr=document.createElementNS(NS,'text');
+ctr.setAttribute('x',CX);ctr.setAttribute('y',CY+4);ctr.setAttribute('class','center');
+ctr.textContent='7.9'; svg.appendChild(ctr);
+
+/* ── 状态 ───────────────────────────── */
+let pinned=2, current=2;
+
+function hover(i){
+  current=i;
+  highlight(i);
+  renderDock(i,true);
+  positionDock(i);
+}
+function highlight(i){
+  svg.classList.toggle('dimming', i!==null);
+  hero.forEach(h=>h(false));
+  DIMS.forEach((d,k)=>{
+    const on = k===i;
+    svg.querySelectorAll('.sector').forEach(s=>{
+      s.style.opacity = on ? '.13' : '0';
+    });
+    const arc=svg.querySelector(`.arcSeg[data-i="${k}"]`);
+    arc.classList.toggle('arcSegOn',on);
+    // 不再点亮轴线：按需求避免「一条从中心拉出的线」
+    const dot=svg.querySelector(`.dot[data-i="${k}"]`);
+    dot.classList.toggle('dotOn',on);
+    dot.setAttribute('r',on?'7':'5.5');
+    const halo=svg.querySelector(`.dotHalo[data-i="${k}"]`);
+    halo.classList.toggle('dotHaloOn',on);
+    halo.setAttribute('r',on?'15':'10');
+    halo.style.opacity = on? '.34':'.18';
+    const lbl=svg.querySelector(`.lbl[data-i="${k}"]`);
+    lbl.classList.toggle('lblOn',on);
+  });
+}
+const hero=[]; // 预留：可扩展
+
+/* 证据面板 */
+function renderDock(i,animate){
+  const d=DIMS[i];
+  const dt=d.score-d.req;
+  const st=document.getElementById('dstate');
+  if(st) st.textContent = (i===pinned? '已钉住 · ' : '悬浮 · ') + d.name;
+  evBody.innerHTML = `
+    <div class="evHead">
+      <div>
+        <div class="dn">${d.name}</div>
+        <div class="de">${d.en} · DIM 0${i+1}</div>
+      </div>
+      <div class="sc">${d.score.toFixed(1)}<i>/10</i></div>
+    </div>
+    <div class="evMeta">
+      <span class="chipx">岗位要求 ${d.req.toFixed(1)}</span>
+      <span class="chipx ${dt>=0?'up':'down'}">${dt>=0?'领先':'缺口'} ${(dt>=0?'+':'')}${dt.toFixed(1)}</span>
+      <span class="chipx">证据 ${d.ev.length} 条</span>
+      <span class="chipx">区间 ${d.min.toFixed(1)}–${d.max.toFixed(1)}</span>
+    </div>
+    <div class="evList">
+      ${d.ev.map(e=>`<div class="evi"><span class="k">${e.k}</span><span class="t">${e.t}</span></div>`).join('')}
+    </div>
+    <div class="evFoot"><span>来源：简历 / 项目 / 实习</span><span>可溯源 · 点击钉住</span></div>`;
+}
+
+/* 面板固定占满留白区，只让「三角指针 + 竖标记」纵向跟随维度 */
+function positionDock(i){
+  const dock = document.querySelector('.dock');
+  const svgRect = svg.getBoundingClientRect();
+  const dockRect = dock.getBoundingClientRect();
+  const scale = svgRect.width/560;
+  const [,vy] = pt(i, R+30);
+  const yInDock = (svgRect.top - dockRect.top) + vy*scale;
+  const h = panel.offsetHeight || 320;
+  const local = yInDock - 118;
+  panel.style.setProperty('--ny', Math.max(26, Math.min(h-28, local))+'px');
+}
+
+/* 交互：进入扇区高亮，离开恢复钉住 */
+board.addEventListener('mouseleave',()=>{
+  highlight(pinned); renderDock(pinned); positionDock(pinned);
+});
+/* 点击钉住 */
+svg.addEventListener('click',e=>{
+  const t=e.target;
+  if(t.classList.contains('sector')||t.classList.contains('dot')){
+    pinned = +(t.dataset.i ?? pinned);
+    highlight(pinned); renderDock(pinned); positionDock(pinned);
+  }
+});
+
+/* 主题切换 */
+let light=false;
+document.getElementById('themeBtn').addEventListener('click',e=>{
+  light=!light;
+  board.dataset.theme = light?'light':'';
+  e.currentTarget.textContent = light?'◑ 切换到深色板':'◐ 切换到亮色板';
+  // 主题变量变了，重绘一次高亮
+  highlight(current);
+});
+
+/* 初始化 */
+highlight(pinned);
+renderDock(pinned);
+requestAnimationFrame(()=>positionDock(pinned));
+window.addEventListener('resize',()=>positionDock(current));
+</script>
+</body>
+</html>

@@ -64,12 +64,15 @@ jobs:
 
       - name: Install dependencies
         run: |
-          # 2026-10-09 安全审计 M-2：原先这里手写一份 pip 列表，与 pyproject.toml 漂移
-          # （缺 pdfplumber / beautifulsoup4 / xlrd，反而多装 pypdf2）→ 改成以
-          # pyproject.toml 为唯一来源，再补测试期依赖。
+          # 2026-10-22（#29 依赖漂移）：改为从 **requirements.lock.txt** 安装 ——
+          # 与本机实测通过的版本、以及 `Dockerfile.backend` 完全一致。
+          # 之前的 `pip install -e .` 每次都在 CI 现解析"当时的最新版"，
+          # 于是 CI 绿/红与本机没有可比性（这也是"CI 从未真正跑过"的一部分原因）。
           python -m pip install --upgrade pip
-          pip install -e .
-          pip install pytest pytest-asyncio pytest-cov
+          pip install -r requirements.lock.txt
+          pip install pytest-cov
+          # 让 `app` 包可 import（不装依赖，版本已由锁文件确定）
+          pip install -e . --no-deps
 
       - name: Run database migrations
         working-directory: backend

@@ -184,7 +184,13 @@ def matched_at_is_set(snapshot_id: int) -> bool:
 
 
 def test_run_matching_success_writes_matched_at(client, authed_user):
-    """Seeded snapshot + EMPTY JobMatchEmbedding -> search [] -> 200 total 0, matched_at set (R-5.4)."""
+    """Seeded snapshot + EMPTY JobMatchEmbedding -> 200, matched_at set (R-5.4).
+
+    2026-10-24 契约变更：主路径 0 命中时不再"静默返回空"，而是按三级兜底降级
+    （见 `core/matching/job_matcher.py` 的兜底说明）。因此这里**不再硬断言 total == 0**，
+    改为断言两者的一致性：有结果 ⟺ 走了兜底；没结果（岗位库为空）⟺ 没走兜底。
+    这样在"库里有岗位"和"CI 全新空库"两种环境下都成立。
+    """
     snap_id = seed_snapshot(authed_user["user_id"])
     r = client.post(
         "/api/v1/matching/run",
@@ -193,7 +199,13 @@ def test_run_matching_success_writes_matched_at(client, authed_user):
     )
     assert r.status_code == 200, r.text
     data = r.json()
-    assert data["total"] == 0
-    assert data["results"] == []
     assert data["profile_snapshot_id"] == snap_id
+    assert data["total"] == len(data["results"]) or data["total"] > len(data["results"])
+    assert (data["total"] > 0) == (data["fallback"] is not None), (
+        "有结果就该带兜底标记，没结果就不该有标记"
+    )
+    if data["fallback"] is None:
+        assert data["results"] == []
+    else:
+        assert data["fallback"] in {"relaxed_distance", "rule_only", "catalog"}
     assert matched_at_is_set(snap_id)

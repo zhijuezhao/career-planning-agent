@@ -59,6 +59,12 @@ const router = createRouter({
           meta: { title: '行业与岗位族', icon: 'OfficeBuilding' },
         },
         {
+          path: 'automation',
+          name: 'AutomationSettings',
+          component: () => import('@/views/automation/AutomationSettings.vue'),
+          meta: { title: '自动化采集', icon: 'SetUp' },
+        },
+        {
           path: 'matching',
           name: 'Matching',
           component: () => import('@/views/Matching.vue'),

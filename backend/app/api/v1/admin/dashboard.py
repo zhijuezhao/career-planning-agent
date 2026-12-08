@@ -5,7 +5,14 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.admin.auth import require_admin
-from app.domain.models.import_job import DataImportJob
+from app.domain.models.import_job import (
+    IMPORT_STATUS_AWAITING_CONFIRMATION,
+    IMPORT_STATUS_COMPLETED,
+    IMPORT_STATUS_FAILED,
+    IMPORT_STATUS_PENDING,
+    IMPORT_STATUS_PROCESSING,
+    DataImportJob,
+)
 from app.domain.models.job import JobProfile, JobRawData
 from app.domain.models.profile_snapshot import ProfileSnapshot
 from app.domain.models.report import ChatSession
@@ -191,10 +198,13 @@ async def import_overview(
 
     return ImportOverview(
         total_jobs=sum(counts.values()),
-        pending=counts.get("pending", 0),
-        processing=counts.get("processing", 0),
-        completed=counts.get("completed", 0),
-        failed=counts.get("failed", 0),
+        pending=counts.get(IMPORT_STATUS_PENDING, 0),
+        processing=counts.get(IMPORT_STATUS_PROCESSING, 0),
+        # #32（2026-10-22）：切片闸门会**真实产生**这个状态。此前漏了它，
+        # 于是「总数(如 25) ≠ 四个桶之和(24)」，管理端出现自相矛盾的数字。
+        awaiting_confirmation=counts.get(IMPORT_STATUS_AWAITING_CONFIRMATION, 0),
+        completed=counts.get(IMPORT_STATUS_COMPLETED, 0),
+        failed=counts.get(IMPORT_STATUS_FAILED, 0),
         total_rows=int(total_rows),
         success_rows=int(success_rows),
         error_rows=int(error_rows),

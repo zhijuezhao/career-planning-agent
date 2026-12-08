@@ -29,6 +29,8 @@ B2-5：upsert 岗位画像时同时写 `job_company_links`（岗位 ↔ 公司 �
 
 from __future__ import annotations
 
+from typing import Any
+
 from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -77,6 +79,19 @@ def apply_job_portrait(profile: JobProfile, data: dict) -> dict:
     return payload
 
 
+def _as_text(value: Any) -> str | None:
+    """LLM 抽取可能把 requirements/description 给成数组；raw 列是 TEXT。"""
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        text = "\n".join(str(item) for item in value if item not in (None, ""))
+    elif isinstance(value, dict):
+        text = "\n".join(f"{key}: {val}" for key, val in value.items() if val not in (None, ""))
+    else:
+        text = str(value)
+    return text.strip() or None
+
+
 async def write_raw_job(session: AsyncSession, data: dict) -> JobRawData:
     """写入一条原始岗位数据（job_raw_data）。
 
@@ -91,8 +106,8 @@ async def write_raw_job(session: AsyncSession, data: dict) -> JobRawData:
         city=data.get("city"),
         salary=data.get("salary"),
         industry=data.get("industry"),
-        description=data.get("description"),
-        requirements=data.get("requirements"),
+        description=_as_text(data.get("description")),
+        requirements=_as_text(data.get("requirements")),
         source=data.get("source", "import"),
         is_active=data.get("is_active", True),
         task_id=data.get("task_id"),

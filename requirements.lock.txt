@@ -1,0 +1,76 @@
+# 运行时依赖锁定（#29，2026-10-22）
+#
+# ## 这个文件是什么
+#
+# 上表全是**已在本机实测通过全量回归（1721 passed / 0 failed）**的版本。
+# `Dockerfile.backend` 与 `.github/workflows/ci.yml` 都从这里安装 ——
+# 本机、CI、容器从此是**同一套版本**，不再各解析各的。
+#
+# ## 为什么需要它
+#
+# 之前的三方不一致（源码声明 langgraph<0.3 / 本机跑 1.2.11 / Dockerfile 裸包名现解析）
+# 让"本机能跑"变成一句废话：容器和 CI 装到的可能是完全不同的版本组合。
+#
+# ## 它不是什么
+#
+# **不是完整的传递依赖锁**：这里只钉**顶层依赖**。传递依赖仍由 pip 按各自的上游约束解析。
+# 要彻底可复现，应改用 `pip-compile`/`poetry lock` 生成含传递依赖的锁文件；
+# 那需要一个能联网解析的环境，属后续独立任务（见汇总表 #29 的"待办"）。
+#
+# ## 怎么升级
+#
+# 改版本 → `pip install -r requirements.lock.txt` → 跑 `cd backend && python -m pytest tests` →
+# 全绿后再同步 `pyproject.toml` 的版本区间（下限 = 这里的新版本）。
+
+# ── Web ──────────────────────────────────────────────────────────────────────
+fastapi==0.141.1
+uvicorn[standard]==0.52.4
+sse-starlette==3.4.10
+
+# ── LangChain 生态（必须整组一起升：它们互相卡版本）────────────────────────────
+langchain==1.3.18
+langchain-core==1.6.1
+langchain-community==0.4.2
+langchain-openai==1.6.0
+langgraph==1.2.11
+langsmith==0.12.1
+
+# ── 数据库 / 迁移 ─────────────────────────────────────────────────────────────
+sqlalchemy[asyncio]==2.0.52
+asyncpg==0.31.0
+alembic==1.19.2
+pgvector==0.5.0
+
+# ── 调度 ─────────────────────────────────────────────────────────────────────
+apscheduler==3.11.3
+
+# ── 安全 / 校验 ───────────────────────────────────────────────────────────────
+pydantic==2.12.5
+pydantic-settings==2.15.0
+email-validator==2.3.0
+python-jose[cryptography]==3.5.0
+passlib[bcrypt]==1.7.4
+# passlib 1.7.4 与 bcrypt 5.x 不兼容（读 `bcrypt.__about__` 失败）→ 必须留在 4.0.x
+bcrypt==4.0.1
+
+# ── 通用工具 ──────────────────────────────────────────────────────────────────
+python-multipart==0.0.32
+loguru==0.7.3
+httpx==0.28.1
+jieba==0.42.1
+beautifulsoup4==4.15.0
+lxml==6.1.3
+
+# ── 文档解析 ──────────────────────────────────────────────────────────────────
+pdfplumber==0.11.10
+python-docx==1.2.0
+pandas==2.3.3
+openpyxl==3.1.5
+xlrd==2.0.2
+
+# ── 测试工具（Dockerfile 也装它，便于 `docker exec ... pytest`）────────────────
+pytest==8.4.1
+pytest-asyncio==1.4.0
+
+# 说明：`redis` 与 `pypdf2` **故意不在这里** —— 全仓没有任何代码 import 它们
+#      （只有 `settings.redis_url` 这个预留配置字段）。真接入缓存时再加回来。

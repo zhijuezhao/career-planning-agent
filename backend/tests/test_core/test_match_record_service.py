@@ -223,17 +223,25 @@ class TestSaveMatchRun:
 
 
 class TestRunMatchingPersists:
-    async def test_zero_vector_snapshot_persists_nothing_but_succeeds(self):
-        """全零向量（embedding 降级）→ 无命中，但服务层仍正常返回（不落任何明细）。"""
+    async def test_zero_vector_snapshot_falls_back_instead_of_empty(self):
+        """全零向量（embedding 降级）→ 不再"静默 0 结果"，而是走兜底并落库。
+
+        2026-10-24 契约变更：主路径拿不到向量证据时会降级到 `rule_only` / `catalog`
+        （见 `core/matching/job_matcher.py` 兜底说明）。这里断言"有结果、且明细带
+        fallback 标记、且落库条数一致"—— 而不是原来的"一条都不落"。
+        """
         async with test_session_factory() as session:
             snap = await _make_snapshot(session)
+            # 保证库里至少有一条可展示岗位（CI 是全新空库，不能依赖既有数据）
+            await _make_job(session, "兜底岗")
             await session.commit()
 
             outcome = await run_matching(snap.user_id, snap, top_k=5, max_distance=0.65, db=session)
             await session.commit()
 
-            assert outcome.items == []
-            assert outcome.records_saved == 0
+            assert outcome.fallback in {"rule_only", "catalog"}
+            assert outcome.items, "兜底必须给出结果，而不是 0（这正是加兜底的原因）"
+            assert outcome.records_saved == len(outcome.items)
             assert outcome.duration_ms >= 0
             total = (
                 await session.execute(
@@ -242,7 +250,7 @@ class TestRunMatchingPersists:
                     .where(JobMatchRecord.profile_snapshot_id == snap.id)
                 )
             ).scalar_one()
-            assert total == 0
+            assert total == outcome.records_saved
 
     async def test_without_session_skips_persistence(self):
         """不传 session（纯计算）时不落库、也不报错。"""

@@ -33,10 +33,11 @@ const routes: RouteRecordRaw[] = [
       { path: 'jobs', name: 'Jobs', component: () => import('../views/business/JobsView.vue'), meta: { title: '岗位库' } },
       { path: 'career', name: 'CareerReport', component: () => import('../views/business/CareerView.vue'), meta: { title: '职业报告' } },
       { path: 'chat', name: 'Chat', component: () => import('../views/business/ChatView.vue'), meta: { title: 'AI 对话' } },
+      { path: 'me', name: 'Me', component: () => import('../views/me/MeView.vue'), meta: { title: '个人中心' } },
     ],
   },
 
-  { path: '/:pathMatch(.*)*', name: 'NotFound', redirect: '/welcome' },
+  { path: '/:pathMatch(.*)*', name: 'NotFound', component: () => import('../views/NotFoundView.vue'), meta: { title: '页面不存在' } },
 ]
 
 const router = createRouter({

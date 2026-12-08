@@ -75,8 +75,13 @@ class TestFieldGroups:
         # 这一条同时是**防回归**：集合里放已删除的列，`getattr(profile, column)`
         # （rerun_portrait.py / 本文件下面那个用例）会直接 AttributeError。
         assert "company_id" not in JOB_INFO_FIELDS
-        # 岗位画像：模型精提、服务人岗匹配的三列
-        assert PORTRAIT_FIELDS == {"requirement_intensity", "outlook", "summary"}
+        # 岗位画像：模型精提、服务人岗匹配的三列 + 画像元数据（2026-10-25 十分制）
+        assert PORTRAIT_FIELDS == {
+            "requirement_intensity",
+            "outlook",
+            "summary",
+            "portrait_meta",
+        }
 
     def test_portrait_payload_maps_pipeline_keys_and_drops_facts(self):
         payload = portrait_payload(PORTRAIT_PAYLOAD)
@@ -255,4 +260,7 @@ class TestPortraitBuilderObservability:
         assert "LLM unavailable" in (result["portrait_error"] or "")
         assert gateway.ainvoke.await_count == 2  # 重试了一次
         # 仍然返回可继续的默认结构（流水线不该因为一行画像失败而中断）
-        assert result["six_dimensions"]["专业技术能力"]["score"] == 3
+        # 2026-10-25 十分制：兜底值从 3 改为 5.5（旧 3 分 ≈ 新 5.5 分）
+        assert result["six_dimensions"]["专业技术能力"]["score"] == 5.5
+        # 兜底必须**自报**是兜底（否则下游只能靠"六维全同分"去猜，评审 R1）
+        assert result["portrait_meta"]["status"] == "fallback"

@@ -404,8 +404,9 @@ class TestUpsertGroupSkillNormalisation:
             posting_count=5,
         )
 
-        assert captured["salary"] == "8000-12000"  # 主值取包络
-        assert captured["salary_stats"]["median"] == "9000"  # 中位数另存（"两者都存"）
+        assert captured["salary"] == "9000"  # 2026-12-08 硬规则：主值取中位数
+        assert captured["salary_stats"]["envelope"] == "8000-12000"  # 包络另存
+        assert captured["salary_stats"]["median"] == "9000"  # 中位数另存
         assert captured["aggregate_card"]["excluded_noise"] == ["X"]  # 可审计
         assert captured["aggregate_card"]["prompt_version"] == svc.AGGREGATE_PROMPT_VERSION
 

@@ -4,25 +4,22 @@
  * 展示单个维度的评分进度条，支持颜色自动适配
  */
 import { computed } from 'vue'
+import { BAND_TEXT, scoreBand } from '@/utils/scoreBand'
 
 const props = defineProps<{
   label: string       // 维度名称
   value: number       // 当前值
-  max?: number        // 最大值（默认5）
+  max?: number        // 最大值（默认10）
   showValue?: boolean // 是否显示数值
   color?: string      // 自定义颜色
 }>()
 
-const max = computed(() => props.max || 5)
+const max = computed(() => props.max || 10)
 const percentage = computed(() => Math.min((props.value / max.value) * 100, 100))
 
 const barColor = computed(() => {
   if (props.color) return props.color
-  const ratio = props.value / max.value
-  if (ratio >= 0.8) return '#22c55e'
-  if (ratio >= 0.6) return '#6366f1'
-  if (ratio >= 0.4) return '#f59e0b'
-  return '#ef4444'
+  return BAND_TEXT[scoreBand(props.value / max.value)]
 })
 </script>
 

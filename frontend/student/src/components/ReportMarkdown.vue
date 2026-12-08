@@ -8,18 +8,39 @@
 import { computed } from 'vue'
 
 interface Block {
-  type: 'h2' | 'h3' | 'li' | 'oli' | 'p'
+  type: 'h2' | 'h3' | 'li' | 'oli' | 'p' | 'table'
   text: string
+  /** type=table 时的行数据（已去掉表头分隔行） */
+  rows?: string[][]
 }
 
 const props = defineProps<{ text: string | null | undefined }>()
 
+const isTableSeparator = (line: string | undefined): boolean =>
+  !!line && /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(line.trim())
+
+function splitRow(line: string): string[] {
+  return line.replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim())
+}
+
 const blocks = computed<Block[]>(() => {
-  const raw = props.text ?? ''
+  const lines = (props.text ?? '').split('\n')
   const out: Block[] = []
-  for (const line of raw.split('\n')) {
-    const t = line.trim()
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim()
     if (!t) continue
+    // Markdown 表格：| a | b |  +  | --- | --- |
+    if (t.startsWith('|') && isTableSeparator(lines[i + 1])) {
+      const rows: string[][] = []
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        const rowLine = lines[i].trim()
+        if (!isTableSeparator(rowLine)) rows.push(splitRow(rowLine))
+        i++
+      }
+      i--   // 外层循环再 ++
+      out.push({ type: 'table', text: '', rows })
+      continue
+    }
     if (t.startsWith('### ')) out.push({ type: 'h3', text: t.slice(4) })
     else if (t.startsWith('## ')) out.push({ type: 'h2', text: t.slice(3) })
     else if (t.startsWith('# ')) out.push({ type: 'h2', text: t.slice(2) })
@@ -67,6 +88,18 @@ function segments(text: string): { bold: boolean; text: string }[] {
           </template>
         </li>
       </ol>
+      <div v-else-if="b.type === 'table'" class="md-table-wrap">
+        <table class="md-table">
+          <thead v-if="b.rows?.length">
+            <tr><th v-for="(cell, ci) in b.rows[0]" :key="ci">{{ cell }}</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, ri) in (b.rows ?? []).slice(1)" :key="ri">
+              <td v-for="(cell, ci) in row" :key="ci">{{ cell }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <p v-else class="md-p">
         <template v-for="(s, si) in segments(b.text)" :key="si">
           <strong v-if="s.bold">{{ s.text }}</strong><span v-else>{{ s.text }}</span>
@@ -119,5 +152,27 @@ function segments(text: string): { bold: boolean; text: string }[] {
 }
 .report-markdown strong {
   color: var(--c-text-1);
+}
+.md-table-wrap {
+  overflow-x: auto;
+}
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+.md-table th,
+.md-table td {
+  padding: 7px 9px;
+  border: 1px solid var(--line-2);
+  text-align: left;
+}
+.md-table th {
+  background: var(--surface-2);
+  font-weight: 600;
+  color: var(--ink);
+}
+.md-table td {
+  color: var(--ink-2);
 }
 </style>

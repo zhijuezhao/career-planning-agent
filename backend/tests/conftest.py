@@ -50,6 +50,19 @@ async def override_get_db():
 app.dependency_overrides[get_db] = override_get_db
 
 
+@pytest.fixture(autouse=True)
+def reset_rate_limiters():
+    """安全整改 F8：每个用例前清空进程内登录/注册/上传限流计数。
+
+    否则同一测试进程里几百个注册请求会互相挤占配额（限流是全局单例）。
+    """
+    from app.core.rate_limit import reset_all_limiters
+
+    reset_all_limiters()
+    yield
+    reset_all_limiters()
+
+
 @pytest.fixture(scope="module")
 def client():
     """模块级 TestClient。
@@ -345,13 +358,66 @@ FAKE_REPORT_TEXT = (
 )
 
 
+#: split 模式（C 方案）的确定性证据池：与 `FAKE_PARSED_RESUME` 配套
+FAKE_SPLIT_EVIDENCE: list[dict] = [
+    {
+        "id": "p1",
+        "type": "work",
+        "title": "后端实习",
+        "text": "独立开发订单模块并上线",
+        "skills": ["Java"],
+        "supports_dimensions": ["专业技术能力", "实践经验背景"],
+        "source_layer": None,
+    }
+]
+
+
 @pytest.fixture(scope="module")
 def offline_resume_parser():
-    """把简历解析 LLM 换成确定性替身（测试模块级用 `usefixtures` 引入）。"""
+    """把简历解析的 LLM 换成确定性替身（**single + split 两条链路都覆盖**）。
+
+    2026-11-18（C 方案 S10）起默认走 split：上传链路调用的是
+    `extract_profile → score_dimensions`，不再调 `_parse_resume`。这里同时 patch
+    图模块里的两个 split 节点（图在 `build_parse_graph` 里按模块全局名取节点），
+    这样 API 测试依旧零网络；节点内部逻辑由 `test_graph/test_dimension_scoring` 覆盖。
+    """
+    from app.core.dimensions.rubrics import DIMENSION_ORDER
+    from app.core.resume_agent import parse_graph as parse_graph_mod
     from app.core.resume_agent.tools import resume_parser
 
-    with patch.object(
-        resume_parser, "_parse_resume", new=AsyncMock(return_value=FAKE_PARSED_RESUME)
+    fake_split_parsed = {
+        key: value for key, value in FAKE_PARSED_RESUME.items() if key != "dimension_scoring"
+    }
+    fake_dimensions = {
+        dim: {"score": 6.0, "sub_dimensions": {}, "evidence_refs": ["p1"], "status": "ok"}
+        for dim in DIMENSION_ORDER
+    }
+
+    async def _fake_extract_profile(state) -> dict:
+        return {
+            "parsed_resume": dict(fake_split_parsed),
+            "evidence_pool": [dict(item) for item in FAKE_SPLIT_EVIDENCE],
+            "basic_info": dict(fake_split_parsed.get("basic_info") or {}),
+            "status": "extracted",
+        }
+
+    async def _fake_score_dimensions(state) -> dict:
+        return {
+            "dimension_scoring": {
+                "profile_type": "candidate",
+                "dimensions": dict(fake_dimensions),
+            },
+            "scoring_meta": {"mode": "split", "dims_ok": 6},
+            "warnings": [],
+            "status": "scored",
+        }
+
+    with (
+        patch.object(
+            resume_parser, "_parse_resume", new=AsyncMock(return_value=FAKE_PARSED_RESUME)
+        ),
+        patch.object(parse_graph_mod, "node_extract_profile", new=_fake_extract_profile),
+        patch.object(parse_graph_mod, "node_score_dimensions", new=_fake_score_dimensions),
     ):
         yield
 

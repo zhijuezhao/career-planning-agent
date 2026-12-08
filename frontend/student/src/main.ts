@@ -1,7 +1,9 @@
 import { createApp } from 'vue'
 import ElementPlus from 'element-plus'
-import '@/styles/variables.css'
+// 顺序很重要：EP 官方样式先落地，业务令牌与全局样式后落地才能覆盖它的 :root 变量
 import 'element-plus/dist/index.css'
+import '@/styles/tokens.css'
+import '@/styles/variables.css'
 import '@/styles/transitions.css'
 import '@/styles/global.css'
 import * as ElementPlusIconsVue from '@element-plus/icons-vue'

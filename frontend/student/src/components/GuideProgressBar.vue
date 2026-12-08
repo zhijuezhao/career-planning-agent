@@ -1,82 +1,120 @@
-<!-- frontend/student/src/components/GuideProgressBar.vue；纯展示，无 emit（回跳由父层 GuideLayout 的「上一步」管理） -->
+<!-- 引导步骤条（纯展示；上一步/下一步由 GuideLayout 与各页按钮管理） -->
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { GuideStepMeta } from '@/constants/journey'
-defineProps<{ steps: GuideStepMeta[]; current: string }>()
+
+const props = defineProps<{ steps: GuideStepMeta[]; current: string }>()
+
+const currentIndex = computed(() => {
+  const index = props.steps.findIndex(step => step.key === props.current)
+  return index < 0 ? 0 : index
+})
+
+function stateOf(index: number): 'done' | 'now' | 'todo' {
+  if (index < currentIndex.value) return 'done'
+  if (index === currentIndex.value) return 'now'
+  return 'todo'
+}
 </script>
+
 <template>
-  <nav class="guide-progress" aria-label="引导进度">
-    <div v-for="(s, i) in steps" :key="s.key" class="gp-node"
-         :class="{ current: s.key === current, done: s.key !== current && i < steps.findIndex(x => x.key === current) }">
-      <span class="gp-dot">{{ i + 1 }}</span>
-      <span class="gp-label">{{ s.label }}</span>
+  <nav class="stepper-bar" aria-label="引导进度">
+    <div class="stepper">
+      <template v-for="(step, index) in steps" :key="step.key">
+        <span class="st" :class="stateOf(index)" :aria-current="stateOf(index) === 'now' ? 'step' : undefined">
+          <span class="st-b">{{ stateOf(index) === 'done' ? '✓' : index + 1 }}</span>
+          <span class="st-l">{{ step.label }}</span>
+        </span>
+        <span v-if="index < steps.length - 1" class="ln" :class="{ done: stateOf(index) === 'done' }">
+          <i />
+        </span>
+      </template>
     </div>
   </nav>
 </template>
+
 <style scoped>
-/* 克制：flex 横向平分 5 节点；圆点 32px radius-full；连线 1px var(--c-bg-mute)；
-   current 用 var(--c-brand) 填充点；done 打勾色 var(--c-success)；transition var(--duration-fast) */
-.guide-progress {
+.stepper-bar {
+  padding: 14px 26px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(250, 251, 253, 0.86);
+  backdrop-filter: blur(12px);
+}
+.stepper {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: var(--space-4);
-  padding: var(--space-5) var(--space-6);
-  border-bottom: 1px solid var(--c-bg-mute);
-  background: var(--c-surface);
+  gap: 6px;
+  max-width: 780px;
+  margin: 0 auto;
 }
-.gp-node {
-  position: relative;
-  flex: 1;
-  display: flex;
+.st {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-/* 节点连线：1px 中性色，最后一个节点不画 */
-.gp-node:not(:last-child)::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--c-bg-mute);
-}
-.gp-dot {
+  gap: 7px;
   flex: none;
-  width: var(--space-8);
-  height: var(--space-8);
-  border-radius: var(--radius-full);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--c-text-3);
-  border: 1px solid var(--c-bg-mute);
-  background: var(--c-surface);
-  transition: background var(--duration-fast) ease, border-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
-}
-.gp-label {
-  flex: none;
-  font-size: var(--text-sm);
-  color: var(--c-text-3);
+  font-size: 11.5px;
+  color: var(--ink-3);
   white-space: nowrap;
-  transition: color var(--duration-fast) ease;
 }
-.gp-node.done .gp-dot {
-  background: var(--c-success);
-  border-color: var(--c-success);
-  color: #fff;
-}
-.gp-node.done .gp-label {
-  color: var(--c-text-2);
-}
-.gp-node.current .gp-dot {
-  background: var(--c-brand);
-  border-color: var(--c-brand);
-  color: #fff;
-}
-.gp-node.current .gp-label {
-  color: var(--c-text-1);
+.st-b {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
   font-weight: 600;
+  color: var(--ink-3);
+  transition: background 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s;
+}
+.st.done .st-b {
+  border-color: rgba(18, 183, 106, 0.3);
+  background: rgba(18, 183, 106, 0.12);
+  color: var(--ok);
+}
+.st.done {
+  color: var(--ink-2);
+}
+.st.now .st-b {
+  border-color: var(--acc);
+  background: var(--acc);
+  color: #fff;
+  box-shadow: 0 0 0 4px var(--acc-soft);
+}
+.st.now {
+  color: var(--ink);
+  font-weight: 600;
+}
+.ln {
+  flex: 1;
+  height: 2px;
+  min-width: 16px;
+  border-radius: 2px;
+  background: var(--line-2);
+  overflow: hidden;
+}
+.ln i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--ok);
+  transition: width 0.4s var(--ease);
+}
+.ln.done i {
+  width: 100%;
+}
+
+@media (max-width: 760px) {
+  .stepper-bar {
+    padding: 10px 14px;
+    overflow-x: auto;
+  }
+  .st-l {
+    display: none;
+  }
 }
 </style>

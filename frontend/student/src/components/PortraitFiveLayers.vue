@@ -4,7 +4,7 @@
  * 输入五层原始 JSON（shape 不可知），递归做防御性格式化后按层渲染。
  * 数据来源可为：/resume/upload 返回的 five_layers、/profile/snapshots/{id} 的 five_layers。
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
 interface LayerItem {
   key: string
@@ -22,7 +22,29 @@ const props = defineProps<{
   fiveLayers: Record<string, any> | null | undefined
   /** 紧凑模式：减小卡片内边距（业务区侧栏/摘要场景用） */
   compact?: boolean
+  /** 每层最多展示多少条（0 = 全部）；超出时提供「展开全部」 */
+  maxItems?: number
+  /** 单条文本截断到 2 行（引导解析页用，避免整份简历铺满） */
+  clamp?: boolean
 }>()
+
+const expanded = ref<Record<string, boolean>>({})
+
+function toggle(layerKey: string): void {
+  expanded.value[layerKey] = !expanded.value[layerKey]
+}
+
+function visibleItems(layer: LayerCard): LayerItem[] {
+  const max = props.maxItems ?? 0
+  if (!max || expanded.value[layer.key] || layer.items.length <= max) return layer.items
+  return layer.items.slice(0, max)
+}
+
+function hiddenCount(layer: LayerCard): number {
+  const max = props.maxItems ?? 0
+  if (!max || expanded.value[layer.key]) return 0
+  return Math.max(0, layer.items.length - max)
+}
 
 const LAYER_META: { key: string; label: string; hint: string }[] = [
   { key: 'intention', label: '意向层', hint: '目标行业 / 岗位 / 城市 / 薪资' },
@@ -90,10 +112,23 @@ const hasAny = computed(() => layerCards.value.some(layer => layer.items.length 
         <span class="layer-hint">{{ layer.hint }}</span>
       </div>
       <div v-if="layer.items.length" class="layer-body">
-        <p v-for="item in layer.items" :key="item.key || item.text" class="layer-item">
+        <p
+          v-for="item in visibleItems(layer)"
+          :key="item.key || item.text"
+          class="layer-item"
+          :class="{ 'is-clamped': clamp }"
+        >
           <span v-if="item.key" class="item-key">{{ item.key }}</span>
           <span class="item-text">{{ item.text }}</span>
         </p>
+        <button
+          v-if="hiddenCount(layer) > 0 || expanded[layer.key]"
+          type="button"
+          class="layer-toggle"
+          @click="toggle(layer.key)"
+        >
+          {{ expanded[layer.key] ? '收起' : `展开全部 ${layer.items.length} 条` }}
+        </button>
       </div>
       <p v-else class="layer-empty">暂无</p>
     </section>
@@ -162,6 +197,26 @@ const hasAny = computed(() => layerCards.value.some(layer => layer.items.length 
   flex: 1;
   min-width: 0;
   word-break: break-word;
+}
+.is-clamped .item-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.layer-toggle {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--acc);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.layer-toggle:hover {
+  text-decoration: underline;
 }
 .layer-empty {
   margin: 0;

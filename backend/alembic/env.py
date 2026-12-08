@@ -1,4 +1,5 @@
 import asyncio
+import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -15,9 +16,14 @@ from app.infrastructure.database import Base  # noqa: E402
 
 target_metadata = Base.metadata
 
+# DATABASE_URL 优先：靶场/独立库场景靠它切换，缺省仍用 alembic.ini 的 URL。
+# （此前只读 ini，`DATABASE_URL=...career_planning_range alembic upgrade head`
+#   会静默升级到开发库，靶场库仍是空的 —— 2026-11-22 安全复跑时发现。）
+DATABASE_URL = os.environ.get("DATABASE_URL") or config.get_main_option("sqlalchemy.url")
+
 
 def run_migrations_offline() -> None:
-    url = config.get_main_option("sqlalchemy.url")
+    url = DATABASE_URL
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -37,7 +43,7 @@ def do_run_migrations(connection):
 
 async def run_async_migrations() -> None:
     connectable = create_async_engine(
-        config.get_main_option("sqlalchemy.url"),
+        DATABASE_URL,
         poolclass=pool.NullPool,
     )
 

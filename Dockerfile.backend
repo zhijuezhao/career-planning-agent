@@ -5,31 +5,33 @@ RUN groupadd -r appuser && useradd -r -g appuser -d /app -s /sbin/nologin appuse
 
 WORKDIR /app
 
-# Install Python dependencies (use Tsinghua mirror for reliability)
+# Install Python dependencies from the **lock file**（#29，2026-10-22）
+#
+# 为什么要锁定：此前这里是裸包名 → 每次 `docker compose build` 都现解析"当时的最新版"，
+# 于是本机（已验证 1721 passed）、CI（按 pyproject 解析）、容器（无约束解析）
+# 是三套依赖世界，出了问题无法复现。
+#
+# 现在唯一事实来源 = `requirements.lock.txt`（与 CI 共用同一个文件）：
+#   升级流程：改 lock → 本机重装 → 跑全量 pytest → 同步 `pyproject.toml` 的版本区间。
+#
+# 顺带移除（声明了但代码根本没用，白占镜像体积、还让"装了没用到"藏起来）：
+#   * `redis`：全仓只有 `settings.redis_url` 这个预留配置，没有任何 import；
+#   * `pypdf2`：简历解析走 `pdfplumber`，没有 `PyPDF2`/`pypdf` 的任何引用。
+COPY requirements.lock.txt /app/requirements.lock.txt
 RUN pip install --upgrade pip -i https://pypi.tuna.tsinghua.edu.cn/simple && \
     pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple && \
-    pip install --no-cache-dir \
-    fastapi uvicorn[standard] sse-starlette \
-    pydantic pydantic-settings email-validator \
-    sqlalchemy asyncpg alembic pgvector \
-    redis apscheduler \
-    python-jose[cryptography] "passlib[bcrypt]" "bcrypt==4.0.1" \
-    python-multipart loguru httpx \
-    pypdf2 python-docx pandas openpyxl pdfplumber beautifulsoup4 \
-    langchain langchain-core langchain-community langchain-openai \
-    langgraph langsmith \
-    pytest pytest-asyncio
-# ↑ pytest / pytest-asyncio：与 pyproject [tool.poetry.group.dev.dependencies] 对齐。
-#   容器重建后若不带这两个包，`docker exec ... python -m pytest` 会报 No module named pytest
+    pip install --no-cache-dir -r /app/requirements.lock.txt
+# ↑ pytest / pytest-asyncio 也在锁文件里：容器重建后若不带它们，
+#   `docker exec ... python -m pytest` 会报 No module named pytest
 #   （2026-09-18 实测踩坑：镜像重建丢失一次性 pip 安装的测试工具链）。
 #
-# B3-1（2026-09-27，用户已批准新增依赖）：链接富化的正文提取。
-#   - `lxml` 此前**只是传递依赖**（装上了但没人声明，见 2026-09-27 实测 lxml 6.1.3 已在），
-#     而它是 JSON-LD/og 解析与 B3-2 XPath 的基础，必须显式钉住 —— 靠传递依赖意味着
-#     哪天上游拆包就会静默消失；
-#   - `trafilatura` 负责从招聘页里抽出**正文**（去导航/广告/推荐位），是 description
-#     字段的主要来源，也是 B3-2 喂给模型前把 token 压到最小的关键。
-RUN pip install --no-cache-dir lxml trafilatura
+# B3-1（2026-09-27，用户已批准新增依赖）：链接富化的正文抽取。
+#   - `lxml` 已在锁文件里（JSON-LD/og 解析与 B3-2 XPath 的基础，不能靠传递依赖）；
+#   - `trafilatura` 从招聘页抽**正文**（去导航/广告/推荐位），是 description 的主要来源，
+#     也是 B3-2 喂给模型前把 token 压到最小的关键。
+#     它属于**可选特性**（`LINK_ENRICH_*` 默认关闭），所以在 pyproject 里是 extra
+#     `.[link-enrich]`，不参与主链路版本一致性；容器里装固定版。
+RUN pip install --no-cache-dir "trafilatura==2.0.0"
 
 # Copy application code
 COPY backend/ /app/backend/

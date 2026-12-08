@@ -58,6 +58,7 @@ const EMPTY_IMPORT_OVERVIEW: ImportOverviewData = {
   total_jobs: 0,
   pending: 0,
   processing: 0,
+  awaiting_confirmation: 0,
   completed: 0,
   failed: 0,
   total_rows: 0,

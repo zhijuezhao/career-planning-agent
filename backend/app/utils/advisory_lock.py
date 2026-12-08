@@ -122,13 +122,24 @@ async def release_task_lock(connection: AsyncConnection, task_key: str) -> None:
     await _release(connection, task_lock_key(task_key))
 
 
+async def try_acquire_key_lock(key: str) -> AsyncConnection | None:
+    """通用短锁（调度器等）；拿到返回专用连接，调用方必须 release。"""
+    return await _acquire(f"key:{key}")
+
+
+async def release_key_lock(connection: AsyncConnection, key: str) -> None:
+    await _release(connection, f"key:{key}")
+
+
 __all__ = [
     "parse_lock_key",
+    "release_key_lock",
     "release_parse_lock",
     "release_report_lock",
     "release_task_lock",
     "report_lock_key",
     "task_lock_key",
+    "try_acquire_key_lock",
     "try_acquire_parse_lock",
     "try_acquire_report_lock",
     "try_acquire_task_lock",

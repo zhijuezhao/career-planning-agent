@@ -62,7 +62,7 @@ def uploaded_resume_id(client: TestClient, auth_token: str) -> int:
         files={"file": ("test.pdf", MINIMAL_PDF, "application/pdf")},
         headers={"Authorization": f"Bearer {auth_token}"},
     )
-    assert resp.status_code == 202
+    assert resp.status_code == 200
     assert resp.json()["status"] == "parsed"
     return resp.json()["resume_id"]
 
@@ -85,7 +85,7 @@ def test_same_pdf_uploaded_twice_reuses_parsed_result(
         files={"file": ("again.pdf", MINIMAL_PDF, "application/pdf")},
         headers={"Authorization": f"Bearer {auth_token}"},
     )
-    assert resp.status_code == 202
+    assert resp.status_code == 200
     body = resp.json()
     assert body["resume_id"] == uploaded_resume_id, "重复上传不该新建简历记录"
     assert body["status"] == "parsed"
@@ -135,9 +135,11 @@ def test_get_report_no_profile(client: TestClient, auth_token: str, uploaded_res
 
 def test_latest_unauthorized(client: TestClient):
     resp = client.get("/api/v1/resume/latest")
-    assert resp.status_code == 422
+    # S12：未登录统一 401（此前误返 422）
+    assert resp.status_code == 401
 
 
 def test_detail_unauthorized(client: TestClient):
     resp = client.get("/api/v1/resume/1")
-    assert resp.status_code == 422
+    # S12：未登录统一 401（此前误返 422）
+    assert resp.status_code == 401

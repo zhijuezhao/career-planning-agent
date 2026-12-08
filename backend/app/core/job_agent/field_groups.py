@@ -65,6 +65,9 @@ PORTRAIT_FIELDS: frozenset[str] = frozenset(
         "requirement_intensity",
         "outlook",
         "summary",
+        # 2026-10-25 十分制：画像元数据（量表版本 / 是否兜底 / importance_hint）。
+        # 它是"画像的元信息"，不是岗位事实 —— 归画像组，画像写入器负责落库。
+        "portrait_meta",
     }
 )
 

@@ -9,6 +9,9 @@ import { computed, onMounted } from 'vue'
 import ChatPanel from '@/components/ChatPanel.vue'
 import { useJourneyStore } from '@/stores/journey'
 
+// 供 BusinessLayout 的 <KeepAlive include="ChatView"> 使用：切页不中断流式生成（B27）
+defineOptions({ name: 'ChatView' })
+
 const journey = useJourneyStore()
 
 const contextHint = computed(() => {

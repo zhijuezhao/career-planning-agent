@@ -23,6 +23,21 @@ IMPORT_PROCESSABLE_STATUSES = frozenset(
     {IMPORT_STATUS_PENDING, IMPORT_STATUS_FAILED, IMPORT_STATUS_AWAITING_CONFIRMATION}
 )
 
+#: 全部状态的**唯一清单**（#32，2026-10-22）。
+#:
+#: ⚠️ 仪表盘的「导入任务状态」是按状态分桶计数的，而 `total_jobs` 是**所有状态求和**。
+#: 只要这里的某个状态没有对应的分桶，管理端就会出现「总数 25、明细 24」的自相矛盾
+#: （`awaiting_confirmation` 正是这么漏掉的）。新增状态时必须同时：
+#: ① 加进本元组；② 加进 `schemas/admin.py:ImportOverview`；③ 加进管理端饼图。
+#: `tests/test_api/test_admin_dashboard.py` 有一条用例盯着"分桶覆盖所有状态"。
+IMPORT_STATUSES: tuple[str, ...] = (
+    IMPORT_STATUS_PENDING,
+    IMPORT_STATUS_PROCESSING,
+    IMPORT_STATUS_AWAITING_CONFIRMATION,
+    IMPORT_STATUS_COMPLETED,
+    IMPORT_STATUS_FAILED,
+)
+
 #: 终态（前端轮询 / SSE 见到这些就停）
 IMPORT_TERMINAL_STATUSES = frozenset({IMPORT_STATUS_COMPLETED, IMPORT_STATUS_FAILED})
 

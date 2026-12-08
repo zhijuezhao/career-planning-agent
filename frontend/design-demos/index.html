@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>学生求职 Agent · 前端改版 Demo 选择</title>
+<style>
+  :root{--bg:#F6F7F9;--ink:#12141A;--ink2:#5A6270;--ink3:#949CAA;--line:#E4E7ED}
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:var(--bg);color:var(--ink);font-family:'Inter','PingFang SC','Microsoft YaHei',system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;padding:44px 26px 70px}
+  .wrap{max-width:1080px;margin:0 auto}
+  .kicker{font-size:10.5px;letter-spacing:.2em;color:var(--ink3);text-transform:uppercase}
+  h1{font-size:30px;letter-spacing:-.025em;margin-top:12px;font-weight:700}
+  .lede{margin-top:12px;font-size:13px;line-height:1.9;color:var(--ink2);max-width:700px}
+
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:32px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden;
+    text-decoration:none;color:inherit;display:flex;flex-direction:column;
+    transition:transform .3s cubic-bezier(.16,1,.3,1),box-shadow .3s,border-color .3s}
+  .card:hover{transform:translateY(-4px);box-shadow:0 12px 30px -12px rgba(16,24,40,.2);border-color:#D3D8E2}
+  .swatch{height:120px;position:relative;display:flex;align-items:center;justify-content:center}
+  .swatch .letter{font-size:42px;font-weight:700;letter-spacing:-.04em}
+  .a .swatch{background:radial-gradient(circle at 30% 20%,#12313a,#07090d 70%);color:#2be8c0}
+  .b .swatch{background:#F7F4EC;color:#17150F;border-bottom:1px solid #E4DECD;
+    font-family:'Noto Serif SC','Songti SC',serif}
+  .c .swatch{background:radial-gradient(#dfe4ee 1px,transparent 1px) 0 0/18px 18px,#F5F7FB;color:#0EA5E9}
+  .body{padding:18px 20px 20px;display:flex;flex-direction:column;gap:10px;flex:1}
+  .body h3{font-size:15px;font-weight:650;letter-spacing:-.01em}
+  .body p{font-size:11.5px;line-height:1.8;color:var(--ink3)}
+  .tags{display:flex;gap:6px;flex-wrap:wrap}
+  .tags em{font-style:normal;font-size:10px;padding:3px 7px;border:1px solid var(--line);
+    border-radius:6px;color:var(--ink2)}
+  .open{margin-top:auto;font-size:11.5px;font-weight:600;
+    border-top:1px solid var(--line);padding-top:12px;display:flex;justify-content:space-between}
+
+  h2{font-size:15px;font-weight:650;margin-top:46px}
+  table{width:100%;border-collapse:collapse;margin-top:14px;background:#fff;
+    border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:11.5px}
+  th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{background:#FAFBFC;color:var(--ink3);font-weight:600;font-size:10.5px;letter-spacing:.08em}
+  tr:last-child td{border-bottom:none}
+  td:first-child{color:var(--ink3);white-space:nowrap}
+  .tip{
+    margin-top:26px;font-size:11.5px;line-height:1.95;color:var(--ink2);
+    background:#fff;border:1px solid var(--line);border-left:3px solid #31574A;
+    border-radius:10px;padding:16px 18px;
+  }
+  .tip b{color:var(--ink)}
+  @media (max-width:820px){.grid{grid-template-columns:1fr}table{display:block;overflow-x:auto}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="kicker">STUDENT JOB AGENT · UI REFACTOR PREVIEW</div>
+  <h1>前端改版 —— 第二轮方案</h1>
+  <p class="lede">第一轮三套里你选了 C 的方向。这一版把 C 的"过于简约、仍框在旧结构里"重做：<b>先重排信息架构与路由</b>（入口 / 旅程 / 工作台三层），再把六维雷达升成主视觉——悬停顶点即展开证据（子维度、命中锚点、简历原文、归位证据条目）。配色是暖纸 + 墨绿，不靠霓虹和暗底制造"科技感"。</p>
+
+  <div class="grid" style="grid-template-columns:1fr">
+    <a class="card d" href="demo-d-studio-v2.html" target="_blank">
+      <div class="swatch" style="height:132px;background:#F6F3EC;color:#31574A;border-bottom:1px solid #E2DCCE">
+        <span class="letter" style="font-family:ui-monospace,Consolas,monospace;font-size:13px;letter-spacing:.3em;text-align:center;line-height:1.9">
+          STUDIO v2<br /><span style="font-size:40px;letter-spacing:-.04em">D</span>
+        </span>
+      </div>
+      <div class="body">
+        <h3 style="font-size:18px">重构版工作台 · 精密仪器感 <em style="font-style:normal;font-size:9.5px;letter-spacing:.14em;border:1px solid #CFDDD6;background:#E7EEEA;color:#31574A;border-radius:4px;padding:2px 6px;margin-left:8px">PICK C → V2</em></h3>
+        <p style="font-size:12px">5 个屏：入口（样例画像）/ 旅程·上传解析 / 旅程·画像确认（雷达 + 常驻证据面板）/ 工作台概览 / 岗位详情（逐维门槛对照 + 匹配归因）。含路由地图浮层、十格刻度、数字滚动、四角刻线。</p>
+        <div class="tags"><em>Warm Paper</em><em>Mono Labels</em><em>SVG Radar</em><em>Evidence Pane</em><em>5 Screens</em></div>
+        <div class="open"><span>打开 Demo D（推荐）</span><span>→</span></div>
+      </div>
+    </a>
+  </div>
+
+  <h2>第一轮的三套（保留作对比）</h2>
+  <div class="grid">
+    <a class="card a" href="demo-a-dark-aurora.html" target="_blank">
+      <div class="swatch"><span class="letter">A</span></div>
+      <div class="body">
+        <h3>深空极光</h3>
+        <p>近黑底 + 极光弥散 + 玻璃卡片，鼠标移入有聚光。数据感强，像 AI 产品工作台。</p>
+        <div class="tags"><em>Dark</em><em>Glass</em><em>Spotlight</em><em>Number Ticker</em></div>
+        <div class="open"><span>打开 Demo A</span><span>→</span></div>
+      </div>
+    </a>
+
+    <a class="card b" href="demo-b-editorial-paper.html" target="_blank">
+      <div class="swatch"><span class="letter">B</span></div>
+      <div class="body">
+        <h3>编辑部纸感</h3>
+        <p>米白纸 + 衬线大标题 + 细线编号体系 + 砖红点缀。像一本职业刊物，气质最不像模板。</p>
+        <div class="tags"><em>Editorial</em><em>Serif</em><em>Hairline</em><em>Marquee</em></div>
+        <div class="open"><span>打开 Demo B</span><span>→</span></div>
+      </div>
+    </a>
+
+    <a class="card c" href="demo-c-light-precision.html" target="_blank">
+      <div class="swatch"><span class="letter">C</span></div>
+      <div class="body">
+        <h3>冷静浅色 SaaS</h3>
+        <p>浅灰点阵 + 白卡发丝边框 + 湖蓝强调色 + 侧栏文字导航。最稳、最好落地到 Element Plus。</p>
+        <div class="tags"><em>Light</em><em>Hairline</em><em>Sidebar</em><em>Segment</em></div>
+        <div class="open"><span>打开 Demo C</span><span>→</span></div>
+      </div>
+    </a>
+  </div>
+
+  <h2>三套的差别在哪</h2>
+  <table>
+    <tr><th>维度</th><th>A · 深空极光</th><th>B · 编辑部纸感</th><th>C · 冷静浅色 SaaS</th></tr>
+    <tr><td>主色</td><td>薄荷绿 #2BE8C0 + 天蓝</td><td>砖红 #B0422A + 墨黑</td><td>湖蓝 #0EA5E9 + 墨黑</td></tr>
+    <tr><td>底色</td><td>#07090D 近黑</td><td>#F7F4EC 米白纸</td><td>#F5F7FB 浅灰点阵</td></tr>
+    <tr><td>字体</td><td>无衬线，粗标题</td><td>宋体/衬线大标题</td><td>无衬线，中等字重</td></tr>
+    <tr><td>导航</td><td>64px 图标侧栏 + 悬停浮层</td><td>顶部刊头 + 文字导航</td><td>214px 文字侧栏 + 选中高亮</td></tr>
+    <tr><td>动效</td><td>聚光、扫光、数字滚动</td><td>滚动揭示、跑马灯、下划线滑入</td><td>克制的位移/悬浮、进度条填充</td></tr>
+    <tr><td>改造成本</td><td>中（需重写深色 token）</td><td>中高（衬线字体与版式差异大）</td><td>低（最贴近现有 Element Plus 体系）</td></tr>
+    <tr><td>适合场景</td><td>答辩演示、强调 AI 感</td><td>强调"专业 / 可信 / 有观点"</td><td>长期使用、B 端审美、少维护</td></tr>
+  </table>
+
+  <div class="tip">
+    <b>Demo D 的改造范围（不破坏逻辑的前提）：</b><br />
+    改：<code>src/styles/*</code>（token）、<code>src/layouts/*</code>（onboarding / studio 两套壳）、<code>src/components/*</code>（雷达与证据面板等）、<code>views/*</code> 的模板与样式，以及<b>路由表</b>（<code>/start</code> · <code>/onboarding/*</code> · <code>/studio/*</code>，旧路由保留重定向）。<br />
+    <b>不动</b>：<code>src/api/*</code> 的 9 个接口模块、<code>src/stores/*</code> 的状态与 action、所有请求参数与返回处理、事件与 props/emit 契约。<br />
+    守卫仍以 <code>/journey/status</code> 为唯一真相源：旅程区未完成时回 <code>/onboarding/{guide_step}</code>，完成后进 <code>/studio/*</code>；<code>/studio/assistant</code> 两侧放行。<br />
+    <b>完整规划：</b>项目内 <code>docs/前端重构规划-导航与视觉-v2.md</code>（信息架构、路由映射、页面规格、雷达交互规格、组件清单、5 批落地顺序）。
+  </div>
+</div>
+</body>
+</html>

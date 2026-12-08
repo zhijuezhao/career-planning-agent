@@ -11,6 +11,7 @@ const form = ref({ username: '', password: '' })
 const shakeCard = ref(false)
 
 async function handleLogin() {
+  if (loading.value) return   // 防重入：回车 + 点击会同时触发 submit
   if (!form.value.username || !form.value.password) {
     ElMessage.warning('请输入用户名和密码')
     triggerShake()
@@ -74,9 +75,9 @@ function triggerShake() {
 .auth-container::before {
   content: '';
   position: absolute;
-  width: 600px;
-  height: 600px;
-  background: radial-gradient(circle, rgba(99, 102, 241, 0.08), transparent 70%);
+  width: 640px;
+  height: 560px;
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.12), transparent 68%);
   top: -200px;
   right: -100px;
   border-radius: 50%;
@@ -84,28 +85,29 @@ function triggerShake() {
 .auth-container::after {
   content: '';
   position: absolute;
-  width: 400px;
-  height: 400px;
-  background: radial-gradient(circle, rgba(139, 92, 246, 0.06), transparent 70%);
-  bottom: -100px;
-  left: -50px;
+  width: 460px;
+  height: 420px;
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.10), transparent 70%);
+  bottom: -120px;
+  left: -60px;
   border-radius: 50%;
 }
 .auth-card {
   width: 420px;
-  background: var(--c-surface);
-  border-radius: var(--radius-lg);
-  padding: var(--space-8);
-  box-shadow: var(--shadow-lg);
-  border: 1px solid var(--c-bg-mute);
+  max-width: 100%;
+  background: var(--surface);
+  border-radius: var(--r);
+  padding: 34px 32px 26px;
+  box-shadow: var(--sh-h);
+  border: 1px solid var(--line);
   position: relative;
   z-index: 1;
 }
 .auth-logo {
   width: 48px;
   height: 48px;
-  background: var(--c-brand-gradient);
-  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, var(--acc), var(--acc-fill));
+  border-radius: 13px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -113,19 +115,21 @@ function triggerShake() {
   font-size: 22px;
   font-weight: 700;
   margin: 0 auto var(--space-4);
+  box-shadow: 0 10px 24px -12px var(--acc);
 }
 .auth-title {
   text-align: center;
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 700;
-  color: var(--c-text-1);
+  letter-spacing: -0.02em;
+  color: var(--ink);
 }
 .auth-subtitle {
   text-align: center;
-  font-size: 14px;
-  color: var(--c-text-3);
-  margin-top: var(--space-2);
-  margin-bottom: var(--space-6);
+  font-size: 12.5px;
+  color: var(--ink-3);
+  margin-top: 6px;
+  margin-bottom: 24px;
 }
 .auth-form :deep(.el-input__wrapper) {
   border-radius: var(--radius-sm);

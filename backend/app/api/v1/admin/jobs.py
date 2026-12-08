@@ -13,9 +13,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.admin.auth import require_admin
+from app.config import get_settings
 from app.core.dedup_keys import normalise_title
 from app.core.job_agent.levels import normalise_level
 from app.core.matching import embed_job
+from app.core.safety.filter import check_job_posting
 from app.domain.models.company import Company
 from app.domain.models.job import JobProfile
 from app.domain.models.job_company_link import JobCompanyLink
@@ -198,6 +200,18 @@ async def create_job(
     # 管理端没有"公司"输入项：岗位是**角色级**的，去重键是 (岗位名, 等级)（B4 起加等级）
     level = normalise_level(data.level)
     await _assert_profile_key_free(db, title=data.title, level=level)
+
+    # 管理端手工创建同样要过内容合规（2026-12-01）：该路径直接构造 ORM，
+    # 绕过了 upsert_job_profile。title/summary 是此接口可承载的文本字段。
+    if get_settings().job_posting_guard_enabled:
+        posting_text = "\n".join(str(v) for v in (data.title, data.summary) if v)
+        verdict = check_job_posting(posting_text)
+        if not verdict.is_safe:
+            rule = (verdict.reason or "未知规则").removeprefix("检测到").removesuffix("表述")
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"岗位内容不合规：{rule}",
+            )
 
     # ⚠️ `level` 必须显式给值：`JobProfileCreate.level` 默认是 None，
     # 而 `level` 列 **NOT NULL**（唯一索引里 NULL 互不相等）——

@@ -24,6 +24,8 @@ class JobImportState(TypedDict, total=False):
     quality_mode: str
     skip_portrait: bool
     skip_link_enrich: bool
+    #: F2 自动化：只写 raw，画像由后续聚合统一生成，避免逐行写空壳 profile
+    raw_only: bool
     #: 表结构检测结果（A/B 层）：体裁 + 字段集合，见 `schema_detect.normalize_rows`
     schema_profile: dict
 
@@ -168,6 +170,12 @@ async def node_link_enrich(state: JobImportState) -> dict:
 
     cfg = EnrichConfig.from_settings()
     rows = state.get("deduped_rows") or []
+    if state.get("skip_link_enrich"):
+        return {
+            "enriched_rows": rows,
+            "link_enrich_stats": {"skipped": True, "reason": "collect_pipeline"},
+            "status": "enriched",
+        }
     if not cfg.enabled:
         logger.info("Import: link enrich 未启用，跳过 | rows={}", len(rows))
         return {"link_enrich_stats": {"enabled": False, "rows_scanned": len(rows)}}
@@ -193,6 +201,20 @@ async def node_quality_judge(state: JobImportState) -> dict:
     passed: list[dict] = []
     rejected: list[dict] = []
     results: list[dict] = []
+
+    # 采集管线用规则闸门：标题/描述/薪资已在 collect.gates 检查过，不再烧一次 LLM。
+    if state.get("quality_mode") == "rule":
+        for row in state.get("enriched_rows") or state["deduped_rows"]:
+            passed.append({**row, "quality_grade": "B", "quality_reason": "collect_rule_pass"})
+        logger.info("Import: quality rule mode | passed={}", len(passed))
+        return {
+            "quality_results": [
+                {"grade": "B", "reason": "collect_rule_pass", "row": row} for row in passed
+            ],
+            "passed_rows": passed,
+            "rejected_rows": [],
+            "status": "quality_checked",
+        }
 
     # 按体裁选评分口径（A/B 层）：职业发展路线表用自适应口径，否则会被结构性判 D
     genre = str((state.get("schema_profile") or {}).get("genre") or "job_posting")
@@ -238,6 +260,15 @@ async def node_extract(state: JobImportState) -> dict:
 
 
 async def node_portrait(state: JobImportState) -> dict:
+    # 采集管线只写 raw，画像由聚合阶段统一生成，避免逐行空壳 profile
+    if state.get("skip_portrait"):
+        logger.info("Import: portrait skipped | collect pipeline")
+        return {
+            "portrait_rows": [],
+            "portrait_stats": {"skipped": True, "reason": "collect_aggregate_later"},
+            "total_exported": len(state.get("passed_rows") or []),
+            "status": "completed",
+        }
     import json
 
     from app.core.job_agent.tools.portrait_builder import portrait_builder
@@ -356,6 +387,28 @@ async def node_persist(state: JobImportState) -> dict:
 
     async with async_session_factory() as session:
         try:
+            if state.get("raw_only"):
+                from app.domain.services.job_persist_service import write_raw_job
+
+                written = failed = 0
+                for row in rows:
+                    try:
+                        await write_raw_job(session, row)
+                        written += 1
+                    except Exception as exc:  # noqa: BLE001 - 单行失败不拖垮整批
+                        failed += 1
+                        logger.warning("Raw-only persist failed | title={} | {}", row.get("title"), exc)
+                await session.commit()
+                return {
+                    "persist_stats": {
+                        "raw_written": written,
+                        "profiles_new": 0,
+                        "profiles_updated": 0,
+                        "failed": failed,
+                        "raw_only": True,
+                    },
+                    "status": "completed",
+                }
             stats = await persist_import_rows(session, rows)
             await session.commit()
         except Exception:
@@ -370,6 +423,39 @@ async def node_persist(state: JobImportState) -> dict:
         stats["failed"],
     )
     return {"persist_stats": stats, "status": "completed"}
+
+
+async def run_rows_pipeline(
+    rows: list[dict],
+    *,
+    source: str = "collect",
+    quality_mode: str = "rule",
+    skip_link_enrich: bool = True,
+    skip_portrait: bool = True,
+    raw_only: bool = True,
+) -> dict:
+    """F2 自动化入口：采集行走完整清洗/去重/质检/抽取，默认只落 raw。
+
+    画像与岗位画像由后续 `aggregate_roles(min_postings=10)` 统一生成，禁止逐行
+    写空壳 `job_profiles`。
+    """
+    graph = compile_import_pipeline()
+    payload: JobImportState = {
+        "raw_rows": rows,
+        "source": source,
+        "schema_profile": {"genre": "job_posting"},
+        "quality_mode": quality_mode,
+        "skip_link_enrich": skip_link_enrich,
+        "skip_portrait": skip_portrait,
+        "raw_only": raw_only,
+    }
+    state: dict = {}
+    async for chunk in graph.astream(payload, stream_mode="updates"):
+        for _node, update in (chunk or {}).items():
+            state.update(update or {})
+            if state.get("error_message") or state.get("status") == "failed":
+                raise RuntimeError(state.get("error_message") or "pipeline failed")
+    return state
 
 
 def build_import_pipeline() -> StateGraph:

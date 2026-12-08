@@ -18,7 +18,8 @@ def test_build_radar_option_with_scoring():
     result = build_radar_option(scoring)
 
     assert len(result["indicators"]) == 6
-    assert all(ind["max"] == 5 for ind in result["indicators"])
+    # 2026-10-25 十分制：雷达量程必须跟量表一致（曾写死 5，6–10 分画到网格外）
+    assert all(ind["max"] == 10 for ind in result["indicators"])
     assert result["values"] == [4.0, 3.0, 3.5, 3.5, 4.0, 3.0]
     assert result["total_score"] == 3.5
 

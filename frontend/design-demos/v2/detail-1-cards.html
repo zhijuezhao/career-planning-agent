@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>细节 Demo 01 · 卡组选主营</title>
+<style>
+:root{
+  --ink:#0D1220; --ink2:#4A5568; --ink3:#96A1B4;
+  --line:#E6ECF5; --line2:#F1F5FB;
+  --acc:#12B886; --acc2:#FF7A59; --acc3:#F5B301;
+  --font:'Inter','PingFang SC','Microsoft YaHei',system-ui,sans-serif;
+  --mono:'JetBrains Mono','SFMono-Regular',Consolas,monospace;
+  --spring:cubic-bezier(.22,1.18,.3,1);
+}
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+html,body{min-height:100%}
+body{background:#FBFCFE;color:var(--ink);font-family:var(--font);font-size:14px;
+  -webkit-font-smoothing:antialiased;overflow-x:hidden}
+button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+a{color:inherit;text-decoration:none}
+
+/* 背景 */
+#bg{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+#bg .dots{position:absolute;inset:0;background-image:radial-gradient(rgba(16,24,40,.07) 1px,transparent 1px);
+  background-size:26px 26px;
+  -webkit-mask-image:radial-gradient(ellipse 80% 70% at 50% 34%,#000 24%,transparent 88%);
+  mask-image:radial-gradient(ellipse 80% 70% at 50% 34%,#000 24%,transparent 88%)}
+#bg .g1{position:absolute;width:720px;height:560px;left:-12%;top:-16%;border-radius:50%;filter:blur(90px);
+  background:radial-gradient(circle,rgba(18,184,134,.26),transparent 68%)}
+#bg .g2{position:absolute;width:660px;height:540px;right:-10%;top:-6%;border-radius:50%;filter:blur(90px);
+  background:radial-gradient(circle,rgba(245,179,1,.20),transparent 70%)}
+#bg .g3{position:absolute;width:760px;height:520px;left:22%;bottom:-34%;border-radius:50%;filter:blur(90px);
+  background:radial-gradient(circle,rgba(255,122,89,.14),transparent 72%)}
+
+.wrap{position:relative;z-index:1;max-width:1240px;margin:0 auto;padding:22px 26px 60px}
+
+/* 顶部 */
+.nav{display:flex;align-items:center;gap:18px;padding:6px 2px 34px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:14.5px}
+.brand .mark{width:26px;height:26px;border-radius:9px;background:linear-gradient(135deg,var(--acc),var(--acc2));
+  box-shadow:0 10px 22px -12px var(--acc)}
+.nav .tag{font-size:10px;letter-spacing:.14em;color:var(--ink3);font-family:var(--mono)}
+.nav .r{margin-left:auto;display:flex;gap:8px;align-items:center}
+.nlink{height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:#fff;
+  display:inline-flex;align-items:center;font-size:11.5px;color:var(--ink2);transition:.2s;white-space:nowrap}
+.nlink:hover{border-color:var(--acc);color:var(--acc)}
+
+/* 主体两栏 */
+.hero{display:grid;grid-template-columns:minmax(0,1fr) 640px;gap:26px;align-items:center}
+.kicker{display:inline-flex;align-items:center;gap:8px;font-size:10.5px;letter-spacing:.18em;
+  text-transform:uppercase;color:var(--acc);font-weight:650}
+.kicker::before{content:'';width:22px;height:1px;background:var(--acc)}
+h1{margin-top:14px;font-size:clamp(32px,3.5vw,46px);line-height:1.18;letter-spacing:-.02em;font-weight:750}
+h1 em{font-style:normal;color:var(--acc)}
+.lede{margin-top:16px;max-width:430px;font-size:12.5px;line-height:1.95;color:var(--ink2)}
+.stats{display:flex;gap:30px;margin-top:26px;padding-top:20px;border-top:1px solid var(--line);max-width:430px}
+.stats b{display:block;font:700 21px/1 var(--mono);letter-spacing:-.03em}
+.stats b i{font-style:normal;font-family:var(--font);font-size:10px;color:var(--ink3);margin-left:3px;font-weight:500}
+.stats span{display:block;margin-top:7px;font-size:9.5px;letter-spacing:.1em;color:var(--ink3)}
+.keys{margin-top:22px;display:flex;gap:6px;flex-wrap:wrap;max-width:430px}
+.key{font-size:10px;color:var(--ink3);font-family:var(--mono);padding:5px 8px;border-radius:6px;
+  background:#fff;border:1px solid var(--line)}
+
+/* ── 舞台 ───────────────────────────────────────── */
+.stage{position:relative;height:452px;perspective:1500px;perspective-origin:46% 42%}
+.stage .glowline{position:absolute;left:34px;right:26px;top:50%;height:1px;
+  background:linear-gradient(90deg,transparent,rgba(18,184,134,.22),transparent);pointer-events:none}
+.deck{position:absolute;inset:0;transform-style:preserve-3d}
+.pcard{position:absolute;left:0;top:0;width:214px;height:290px;border-radius:18px;
+  background:#fff;border:1px solid #E9EFF8;
+  box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 18px 34px -22px rgba(16,24,40,.45);
+  transform-style:preserve-3d;will-change:transform,width;
+  transition:transform .58s var(--spring),box-shadow .4s ease,opacity .35s,width .42s var(--spring),padding .42s var(--spring);
+  padding:18px 16px 16px 20px;display:flex;flex-direction:column;cursor:pointer;user-select:none;
+  overflow:hidden}
+/* 卡面光泽：跟随鼠标 */
+.pcard::after{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:radial-gradient(280px 220px at var(--mx,50%) var(--my,0%),rgba(255,255,255,.75),transparent 62%);
+  opacity:0;transition:opacity .3s}
+.pcard:hover::after,.pcard.on::after{opacity:.9}
+
+.pcard .top{display:flex;align-items:flex-start;justify-content:space-between}
+.pcard .rank{font:600 9.5px/1 var(--mono);letter-spacing:.12em;color:var(--ink3)}
+.pcard .ico{width:36px;height:36px;border-radius:11px;display:flex;align-items:center;justify-content:center;
+  background:var(--acc-soft,#E9F8F3);color:var(--acc)}
+.pcard .ico svg{width:17px;height:17px}
+.pname{margin-top:14px;font-size:21px;font-weight:730;letter-spacing:-.02em;line-height:1.2}
+.pen{margin-top:5px;font:9px var(--mono);letter-spacing:.16em;color:var(--ink3);text-transform:uppercase}
+.pdesc{margin-top:9px;font-size:10.5px;line-height:1.65;color:var(--ink3);height:35px;overflow:hidden;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.pmeta{margin-top:auto;display:flex;align-items:flex-end;justify-content:space-between;gap:8px;
+  padding-top:12px;border-top:1px solid var(--line2)}
+.pmeta .jm{font-size:9.5px;color:var(--ink3);line-height:1.5;min-width:0}
+.pmeta .jm b{display:block;font:700 16px/1.2 var(--mono);color:var(--ink);letter-spacing:-.02em}
+.pmeta .rate{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none}
+.pmeta .rate b{font:700 15px/1 var(--mono);color:var(--acc)}
+.pmeta .rate span{font-size:9px;color:var(--ink3)}
+.pbar{height:3px;border-radius:2px;background:var(--line2);width:100%;margin-top:10px;overflow:hidden}
+.pbar i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),color-mix(in srgb,var(--acc) 45%,#fff))}
+.pfoot{display:flex;gap:5px;margin-top:11px;flex-wrap:nowrap;overflow:hidden}
+.ptag{font-size:8.5px;padding:3px 6px;border-radius:5px;background:#F4F7FC;color:var(--ink2);white-space:nowrap}
+.pcard .serial{position:absolute;right:14px;bottom:12px;font:8px var(--mono);letter-spacing:.18em;color:#C8D2E0;transform:rotate(-90deg);transform-origin:right bottom}
+
+/* 选中态 */
+.pcard.on{box-shadow:0 40px 70px -34px rgba(16,24,40,.5),0 0 0 3px color-mix(in srgb,var(--acc) 12%,transparent);
+  border-color:color-mix(in srgb,var(--acc) 34%,#fff)}
+.pcard.on .badge{opacity:1;transform:none}
+.badge{position:absolute;left:18px;top:-1px;padding:4px 9px 5px;border-radius:0 0 8px 8px;
+  background:var(--acc);color:#fff;font-size:9px;letter-spacing:.14em;opacity:0;transform:translateY(-6px);
+  transition:.3s var(--spring)}
+
+/* 压缩牌堆：整体压成 30px 宽的牌脊条 */
+.pcard.pile{width:30px;padding:0;border-radius:16px 5px 5px 16px;overflow:hidden;
+  box-shadow:-1px 0 0 rgba(255,255,255,.6) inset,0 12px 22px -16px rgba(16,24,40,.45);background:#fff}
+.pcard.pile .bodyWrap{opacity:0;transition:opacity .22s}
+.pcard.pile .spine{opacity:1}
+.spine{position:absolute;left:0;top:0;bottom:0;width:30px;opacity:0;transition:opacity .3s;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--acc) 84%,#fff),var(--acc));
+  border-radius:16px 0 0 16px;display:flex;align-items:center;justify-content:center;overflow:hidden;
+  box-shadow:inset -1px 0 0 rgba(255,255,255,.35)}
+.spine .vt{writing-mode:vertical-rl;text-orientation:mixed;font-size:11px;font-weight:650;color:#fff;
+  letter-spacing:.18em;white-space:nowrap;max-height:250px;overflow:hidden}
+.spine .vno{position:absolute;top:10px;left:50%;transform:translateX(-50%);
+  font:600 8px var(--mono);color:rgba(255,255,255,.75)}
+.pcard.peek{width:214px;padding:18px 16px 16px 20px;border-radius:18px;z-index:120 !important}
+.pcard.peek .bodyWrap{opacity:1}
+.pcard.peek .spine{opacity:0}
+.pcard.peek{box-shadow:0 32px 60px -30px rgba(16,24,40,.5)}
+
+/* 选择器 */
+.picker{display:flex;gap:6px;margin-top:18px;flex-wrap:wrap}
+.pk{height:30px;padding:0 11px;border-radius:999px;border:1px solid var(--line);background:#fff;
+  font-size:11px;color:var(--ink2);display:inline-flex;align-items:center;gap:6px;transition:.22s}
+.pk i{width:6px;height:6px;border-radius:50%;background:var(--c);flex:none}
+.pk:hover{border-color:#CBD8E6}
+.pk.on{border-color:color-mix(in srgb,var(--acc) 38%,#fff);background:var(--acc-soft,#E9F8F3);color:var(--ink);font-weight:600}
+
+/* ── 选中详情条 ───────────────────────────────── */
+.detail{margin-top:26px;background:#fff;border:1px solid var(--line);border-radius:16px;
+  box-shadow:0 1px 2px rgba(16,24,40,.04),0 16px 40px -26px rgba(16,24,40,.26);
+  display:grid;grid-template-columns:210px minmax(0,1fr) 260px;gap:0;overflow:hidden}
+.dcell{padding:20px 22px;border-right:1px solid var(--line2)}
+.dcell:last-child{border-right:0}
+.dh{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink3);font-weight:600}
+.dname{margin-top:10px;display:flex;align-items:baseline;gap:8px}
+.dname b{font-size:19px;letter-spacing:-.02em;white-space:nowrap}
+.den{margin-top:5px;font:9px var(--mono);letter-spacing:.14em;color:var(--ink3);text-transform:uppercase}
+.dmatch{margin-top:8px;font-size:11px;color:var(--ink2);line-height:1.7}
+.dmatch em{font-style:normal;font-family:var(--mono);font-weight:700;color:var(--acc)}
+.reqs{display:grid;grid-template-columns:1fr 1fr;gap:9px 18px;margin-top:2px}
+.rq{display:grid;grid-template-columns:70px 1fr 26px;gap:8px;align-items:center;font-size:10.5px;color:var(--ink2)}
+.rq .bar{height:4px;border-radius:3px;background:var(--line2);position:relative;overflow:hidden}
+.rq .bar i{position:absolute;inset:0 auto 0 0;border-radius:3px;
+  background:linear-gradient(90deg,color-mix(in srgb,var(--acc) 70%,#fff),var(--acc));
+  transition:width .5s var(--spring)}
+.rq b{font:600 10px var(--mono);color:var(--ink);text-align:right}
+.dco{margin-top:4px;font-size:11.5px;color:var(--ink2);line-height:1.9}
+.dcta{display:flex;flex-direction:column;gap:8px;margin-top:14px}
+.btn{height:38px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  font-size:12px;font-weight:600;border:1px solid transparent;transition:.2s;white-space:nowrap}
+.btn.pri{background:var(--acc);color:#fff;box-shadow:0 12px 26px -16px var(--acc)}
+.btn.pri:hover{transform:translateY(-1px);box-shadow:0 18px 30px -16px var(--acc)}
+.btn.sec{background:#fff;border-color:var(--line);color:var(--ink)}
+.btn.sec:hover{border-color:#CBD8E6}
+
+.foot{margin-top:26px;font-size:10.5px;color:var(--ink3);display:flex;gap:14px;flex-wrap:wrap}
+.foot b{color:var(--ink2);font-weight:600}
+
+@media(max-width:1100px){
+  .hero{grid-template-columns:1fr;gap:16px}
+  .stage{height:420px;transform:scale(.9);transform-origin:left top}
+  .detail{grid-template-columns:1fr}
+  .dcell{border-right:0;border-bottom:1px solid var(--line2)}
+}
+</style>
+</head>
+<body>
+<div id="bg"><div class="dots"></div><div class="g1"></div><div class="g2"></div><div class="g3"></div></div>
+
+<div class="wrap">
+  <div class="nav">
+    <div class="brand"><span class="mark"></span>CareerAgent</div>
+    <span class="tag">DETAIL 01 / CARD DECK</span>
+    <div class="r">
+      <a class="nlink" href="index.html">← 三套方案</a>
+      <a class="nlink" href="detail-2-radar.html">六维雷达细节 →</a>
+    </div>
+  </div>
+
+  <div class="hero">
+    <div>
+      <span class="kicker">Pick your main business</span>
+      <h1>选一张牌，<br />其余会<em>压成牌脊</em>。</h1>
+      <p class="lede">卡组平时收成一副牌，只露左侧牌脊。悬停时该张抽出预览，点击后成为主卡并放大前移；其余牌在右侧压缩、降饱和，像真的一副牌被按住。</p>
+
+      <div class="stats">
+        <div><b>5<i>张</i></b><span>主营业务</span></div>
+        <div><b>24<i>岗</i></b><span>当前牌面对标</span></div>
+        <div><b>6<i>维</i></b><span>画像口径</span></div>
+      </div>
+
+      <div class="picker" id="picker"></div>
+
+      <div class="keys">
+        <span class="key">← → 切牌</span>
+        <span class="key">悬停 预览</span>
+        <span class="key">点击 定牌</span>
+      </div>
+    </div>
+
+    <div class="stage" id="stage">
+      <div class="glowline"></div>
+      <div class="deck" id="deck"></div>
+    </div>
+  </div>
+
+  <div class="detail" id="detail"></div>
+
+  <div class="foot">
+    <span><b>交互来源参考</b> Aceternity card-stack / hover-effect · Codepen 3D card fan · 「牌脊压缩」为自研</span>
+    <span><b>可迁移</b> 卡组状态 = 一个 selectedKey，切换即重排，不依赖动画库</span>
+  </div>
+</div>
+
+<script>
+const ACC = ['#12B886','#3B82F6','#8B5CF6','#F59E0B','#EF4444'];
+const ICONS = {
+  code:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/></svg>',
+  spark:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l2.2 5.2L20 10l-5.8 1.8L12 17l-2.2-5.2L4 10l5.8-1.8z"/><circle cx="18.5" cy="17.5" r="1.6"/></svg>',
+  chart:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 20V9M10 20V4M16 20v-7M20 20h-16"/></svg>',
+  server:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/></svg>',
+  compass:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg>'
+};
+const BIZ = [
+  {key:'fe', name:'前端开发', en:'Frontend Engineering', icon:'code', desc:'Vue3 / React + TypeScript，覆盖组件体系、可视化与性能优化。',
+   jobs:24, match:86, req:[8,5,7,7,7,7], tags:['Vue3','React','TS','性能'], companies:'字节跳动 · 美团 · 网易'},
+  {key:'ai', name:'AI 应用', en:'AI Application', icon:'spark', desc:'RAG、Agent 编排与流式接口，重点在可控与可评测。',
+   jobs:18, match:83, req:[5,9,8,7,7,7], tags:['RAG','LangGraph','FastAPI'], companies:'字节跳动 · 百度 · 商汤'},
+  {key:'dv', name:'数据可视化', en:'Data Visualization', icon:'chart', desc:'ECharts / D3 图表工程，指标体系与交互式看板。',
+   jobs:11, match:75, req:[7,6,8,7,6,7], tags:['ECharts','D3','看板'], companies:'网易 · 腾讯 · 阿里'},
+  {key:'be', name:'后端服务', en:'Backend Service', icon:'server', desc:'FastAPI / PostgreSQL，接口契约、并发与数据一致性。',
+   jobs:14, match:68, req:[5,7,9,7,7,7], tags:['FastAPI','PG','Redis'], companies:'美团 · SHEIN · 京东'},
+  {key:'po', name:'产品运营', en:'Product & Growth', icon:'compass', desc:'需求拆解、增长实验与内容运营，重表达与协作。',
+   jobs:9, match:61, req:[4,6,6,8,9,8], tags:['增长','AB 实验','内容'], companies:'小红书 · 字节跳动'}
+];
+const DIMS = ['前端工程','AI 应用','后端接口','工程规范','协作沟通','学习迁移'];
+
+let sel = 0, hovering = -1;
+const deck = document.getElementById('deck');
+const stage = document.getElementById('stage');
+
+/* 建卡 */
+const cards = BIZ.map((b,i)=>{
+  const el = document.createElement('div');
+  el.className='pcard';
+  el.dataset.i=i;
+  el.style.setProperty('--acc',ACC[i]);
+  el.style.setProperty('--acc-soft',`color-mix(in srgb, ${ACC[i]} 10%, #fff)`);
+  el.innerHTML = `
+    <div class="badge">已 选 中</div>
+    <div class="spine"><span class="vno">0${i+1}</span><span class="vt">${b.name}</span></div>
+    <div class="bodyWrap" style="display:flex;flex-direction:column;height:100%;width:100%;min-width:0">
+      <div class="top">
+        <div class="ico">${ICONS[b.icon]}</div>
+        <div class="rank">0${i+1} / 05</div>
+      </div>
+      <div class="pname">${b.name}</div>
+      <div class="pen">${b.en}</div>
+      <div class="pdesc">${b.desc}</div>
+      <div class="pmeta">
+        <div class="jm"><b>${b.jobs}</b>个在招岗位</div>
+        <div class="rate"><b>${b.match}%</b><span>画像匹配</span></div>
+      </div>
+      <div class="pbar"><i style="width:${b.match}%"></i></div>
+      <div class="pfoot">${b.tags.slice(0,3).map(t=>`<span class="ptag">${t}</span>`).join('')}</div>
+    </div>
+    <div class="serial">CAREER CARD · ${b.key.toUpperCase()}</div>`;
+  el.addEventListener('click',()=>{ sel=i; layout(); details(); });
+  el.addEventListener('mouseenter',()=>{ hovering=i; el.classList.add('peek'); paint(el,true); });
+  el.addEventListener('mousemove',e=>{
+    const r=el.getBoundingClientRect();
+    el.style.setProperty('--mx',((e.clientX-r.left)/r.width*100)+'%');
+    el.style.setProperty('--my',((e.clientY-r.top)/r.height*100)+'%');
+  });
+  el.addEventListener('mouseleave',()=>{ hovering=-1; el.classList.remove('peek'); paint(el,false); });
+  deck.appendChild(el);
+  return el;
+});
+
+/* 布局：选中 → 主卡前移；其余 → 右侧压缩牌堆 */
+function layout(){
+  cards.forEach((el,i)=>{
+    const isSel = i===sel;
+    let x,y,rot,sc,z,delay=0;
+    if(isSel){
+      x = 118; y = 58; rot = -2.2; sc = 1.03; z = 200;
+    } else {
+      let j = 0;
+      for(let k=0;k<i;k++) if(k!==sel) j++;
+      x = 430 + j*19; y = 86 + j*4; rot = j*1.4; sc = 1; z = 80 + j*8;
+      delay = (j+1)*14;
+    }
+    el.style.transitionDelay = delay+'ms';
+    el.style.zIndex = z;
+    el.classList.toggle('on',isSel);
+    el.classList.toggle('pile',!isSel);
+    el.dataset.x=x; el.dataset.y=y; el.dataset.rot=rot; el.dataset.sc=sc;
+    paint(el,false);
+  });
+}
+function paint(el,hover){
+  const i=+el.dataset.i;
+  let x=+el.dataset.x, y=+el.dataset.y, rot=+el.dataset.rot, sc=+el.dataset.sc;
+  if(hover && i!==sel && el.classList.contains('pile')){ x-=58; y-=16; rot+=0; sc=1.02; }
+  if(hover && i===sel){ y-=6; }
+  const rx = document.body.dataset.rx||0, ry=document.body.dataset.ry||0;
+  el.style.transform =
+    `translate3d(${x}px,${y}px,0) rotate(${rot}deg) scale(${sc}) rotateX(${(i===sel?rx:0)}deg) rotateY(${(i===sel?ry:0)}deg)`;
+}
+
+/* 舞台视差：主卡随鼠标轻微转动 */
+stage.addEventListener('mousemove',e=>{
+  const r=stage.getBoundingClientRect();
+  const nx=(e.clientX-r.left)/r.width-0.5, ny=(e.clientY-r.top)/r.height-0.5;
+  document.body.dataset.rx=(-ny*7).toFixed(2);
+  document.body.dataset.ry=(nx*9).toFixed(2);
+  paint(cards[sel],false);
+  if(hovering>=0) paint(cards[hovering],true);
+});
+stage.addEventListener('mouseleave',()=>{
+  document.body.dataset.rx=0; document.body.dataset.ry=0;
+  paint(cards[sel],false);
+  if(hovering>=0) paint(cards[hovering],true);
+});
+
+/* 选择器 */
+const picker=document.getElementById('picker');
+BIZ.forEach((b,i)=>{
+  const el=document.createElement('button');
+  el.className='pk'; el.dataset.i=i;
+  el.innerHTML=`<i style="--c:${ACC[i]}"></i>${b.name}`;
+  el.addEventListener('click',()=>{ sel=i; layout(); details(); });
+  picker.appendChild(el);
+});
+function syncPicker(){ picker.querySelectorAll('.pk').forEach((p,i)=>p.classList.toggle('on',i===sel)); }
+
+/* 详情条 */
+const detail=document.getElementById('detail');
+function details(){
+  const b=BIZ[sel];
+  detail.innerHTML=`
+    <div class="dcell">
+      <div class="dh">Selected card</div>
+      <div class="dname"><b>${b.name}</b></div>
+      <div class="den">${b.en}</div>
+      <div class="dmatch">画像匹配 <em>${b.match}%</em> · ${b.jobs} 个在招岗位<br /><span style="color:var(--ink3)">选中即锁定画像与岗位的对标口径</span></div>
+    </div>
+    <div class="dcell">
+      <div class="dh">六维岗位要求（这张牌的口径）</div>
+      <div class="reqs">
+        ${DIMS.map((d,i)=>`<div class="rq"><span>${d}</span><div class="bar"><i style="width:${b.req[i]*10}%"></i></div><b>${b.req[i].toFixed(1)}</b></div>`).join('')}
+      </div>
+    </div>
+    <div class="dcell">
+      <div class="dh">代表公司</div>
+      <div class="dco">${b.companies}</div>
+      <div class="dcta">
+        <button class="btn pri" data-go="/welcome">用这张牌开始引导 →</button>
+        <button class="btn sec" data-go="/hall">先逛逛业务大厅</button>
+      </div>
+    </div>`;
+  syncPicker();
+  detail.querySelectorAll('[data-go]').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      btn.style.transform='scale(.985)';
+      setTimeout(()=>btn.style.transform='',160);
+    });
+  });
+}
+
+/* 键盘切牌 */
+window.addEventListener('keydown',e=>{
+  if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
+    sel = (sel + (e.key==='ArrowRight'?1:BIZ.length-1)) % BIZ.length;
+    layout(); details();
+  }
+});
+
+/* 首屏直接落位：不依赖定时器，任何环境都稳定 */
+cards.forEach((el,i)=>{ el.style.transitionDelay=(i*18)+'ms'; });
+layout(); details(); syncPicker();
+</script>
+</body>
+</html>

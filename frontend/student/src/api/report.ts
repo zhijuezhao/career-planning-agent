@@ -48,28 +48,30 @@ export const reportApi = {
   /**
    * 生成报告记录（冻结快照 + 恰 3 项匹配结果 → 6 模块文本入库）
    * POST /api/v1/reports/generate
+   * - 后端实测约 100 秒（逐模块 LLM），全局 30s 超时不够 → 单独放宽到 180s
+   * - 超时不等于失败：后端可能仍在写库，页面需提示「稍后到报告页查看」
    */
   generateReport: (body: ReportGenerateRequest): Promise<ReportRecordDetail> =>
-    request.post<any, ReportRecordDetail>('/reports/generate', body),
+    request.post<ReportRecordDetail, ReportRecordDetail>('/reports/generate', body, { timeout: 180000 }),
 
   /**
    * 当前用户的报告记录列表（倒序）
    * GET /api/v1/reports/records
    */
   getRecords: (): Promise<ReportRecord[]> =>
-    request.get<any, ReportRecord[]>('/reports/records'),
+    request.get<ReportRecord[], ReportRecord[]>('/reports/records', { silent: true }),
 
   /**
    * 报告记录详情
    * GET /api/v1/reports/records/{id}
    */
   getRecord: (id: number): Promise<ReportRecordDetail> =>
-    request.get<any, ReportRecordDetail>(`/reports/records/${id}`),
+    request.get<ReportRecordDetail, ReportRecordDetail>(`/reports/records/${id}`, { silent: true }),
 
   /**
    * 下载报告 Word（惰性生成）
    * GET /api/v1/reports/records/{id}/download
    */
   downloadWord: (id: number) =>
-    request.get<any, Blob>(`/reports/records/${id}/download`, { responseType: 'blob' }),
+    request.get<Blob, Blob>(`/reports/records/${id}/download`, { responseType: 'blob' }),
 }

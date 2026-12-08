@@ -8,14 +8,15 @@ RESUME_PARSING_SYSTEM_PROMPT = """\
 - 所有字段都必须存在，缺失信息用 null（字符串/数字字段）或 []（数组字段）填充
 - 日期统一为 "YYYY.MM" 或 "YYYY.MM-YYYY.MM" 格式
 - 技能熟练度打分范围 0-100（用于 soft_skills.scored 和 hard_skills.scored）
-- 维度评分使用 1-5 分制（用于 dimension_scoring），见下方评分锚点
+- 维度评分使用 1–10 分制、保留一位小数（用于 dimension_scoring），见下方评分标准
+- **缺证据的维度一律输出 null**（不要用 1 分或均值代替）；六维全 null 时不输出 total_dim_score
 
-## 维度评分要求（1-5 分制）
+## 维度评分要求（1–10 分制，一位小数）
 根据简历内容对求职者进行 6 个顶层维度评分，每个维度包含子维度。
 
 {rubric}
 
-顶层维度得分 = 其子维度的等权平均值。total_dim_score = 6 个顶层维度得分的等权平均。
+顶层维度得分 = 其子维度的等权平均值（一位小数）。total_dim_score = 6 个顶层维度中**非空值**的等权平均。
 
 ## 输出 Schema
 {
@@ -89,49 +90,49 @@ RESUME_PARSING_SYSTEM_PROMPT = """\
   },
   "dimension_scoring": {
     "profile_type": "candidate",
-    "total_dim_score": "number(1-5)",
+    "total_dim_score": "number(1-10, 一位小数, null 表示无证据)",
     "dimensions": {
       "专业技术能力": {
-        "score": "number(1-5)",
+        "score": "number(1-10, 一位小数, null 表示无证据)",
         "sub_dimensions": {
-          "核心专业技能": "number(1-5)",
-          "工具与技术栈": "number(1-5)"
+          "核心专业技能": "number(1-10, 一位小数, null 表示无证据)",
+          "工具与技术栈": "number(1-10, 一位小数, null 表示无证据)"
         }
       },
       "实践经验背景": {
-        "score": "number(1-5)",
+        "score": "number(1-10, 一位小数, null 表示无证据)",
         "sub_dimensions": {
-          "相关经历匹配度": "number(1-5)",
-          "实践深度与产出": "number(1-5)"
+          "相关经历匹配度": "number(1-10, 一位小数, null 表示无证据)",
+          "实践深度与产出": "number(1-10, 一位小数, null 表示无证据)"
         }
       },
       "通用软素质": {
-        "score": "number(1-5)",
+        "score": "number(1-10, 一位小数, null 表示无证据)",
         "sub_dimensions": {
-          "沟通协作能力": "number(1-5)",
-          "问题解决能力": "number(1-5)",
-          "责任心与执行力": "number(1-5)"
+          "沟通协作能力": "number(1-10, 一位小数, null 表示无证据)",
+          "问题解决能力": "number(1-10, 一位小数, null 表示无证据)",
+          "责任心与执行力": "number(1-10, 一位小数, null 表示无证据)"
         }
       },
       "职业匹配度": {
-        "score": "number(1-5)",
+        "score": "number(1-10, 一位小数, null 表示无证据)",
         "sub_dimensions": {
-          "方向与行业匹配": "number(1-5)",
-          "地域与薪资匹配": "number(1-5)"
+          "方向与行业匹配": "number(1-10, 一位小数, null 表示无证据)",
+          "地域与薪资匹配": "number(1-10, 一位小数, null 表示无证据)"
         }
       },
       "成长潜力": {
-        "score": "number(1-5)",
+        "score": "number(1-10, 一位小数, null 表示无证据)",
         "sub_dimensions": {
-          "学习能力": "number(1-5)",
-          "进取心与可塑性": "number(1-5)"
+          "学习能力": "number(1-10, 一位小数, null 表示无证据)",
+          "进取心与可塑性": "number(1-10, 一位小数, null 表示无证据)"
         }
       },
       "基础资质条件": {
-        "score": "number(1-5)",
+        "score": "number(1-10, 一位小数, null 表示无证据)",
         "sub_dimensions": {
-          "学历与专业对口": "number(1-5)",
-          "资质认证": "number(1-5)"
+          "学历与专业对口": "number(1-10, 一位小数, null 表示无证据)",
+          "资质认证": "number(1-10, 一位小数, null 表示无证据)"
         }
       }
     }

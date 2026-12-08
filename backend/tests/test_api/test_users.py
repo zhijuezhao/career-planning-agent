@@ -36,14 +36,9 @@ def user_id(client: TestClient, auth_token: str) -> int:
 
 
 def test_list_users(client: TestClient, admin_token: str):
-    """列表接口现为 **admin-only**。
-
-    他人 dirty `api/v1/users.py` 把依赖从 `require_auth` 收紧为 `require_admin`
-    （此前任何登录用户都能枚举全部账号）—— 这是正确的收紧，测试随之改用 admin token。
-    学生 token 的行为见 `test_list_users_forbidden_for_student`。
-    """
+    """列表接口在管理端 `/api/v1/admin/users`（F1：S12 起学生命名空间不再提供列表）。"""
     resp = client.get(
-        "/api/v1/users",
+        "/api/v1/admin/users",
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert resp.status_code == 200
@@ -56,7 +51,7 @@ def test_list_users(client: TestClient, admin_token: str):
 def test_list_users_forbidden_for_student(client: TestClient, auth_token: str):
     """收紧的**意图行为**：学生不能枚举全部用户（锁住这条，避免以后被无意放开）。"""
     resp = client.get(
-        "/api/v1/users",
+        "/api/v1/admin/users",
         headers={"Authorization": f"Bearer {auth_token}"},
     )
     assert resp.status_code == 403
@@ -125,8 +120,8 @@ def test_update_user_empty_body(client: TestClient, auth_token: str, user_id: in
     assert resp.status_code == 400
 
 
-def test_delete_self(client: TestClient, auth_token: str, user_id: int):
-    # Create a disposable user for deletion test
+def test_delete_self_forbidden(client: TestClient):
+    """F3：学生自删已收权为 admin-only（不可逆操作不能本人一键完成）。"""
     uname = f"del_user_{_ts}"
     client.post("/api/v1/auth/register", json={
         "username": uname,
@@ -144,9 +139,10 @@ def test_delete_self(client: TestClient, auth_token: str, user_id: int):
         f"/api/v1/users/{del_id}",
         headers={"Authorization": f"Bearer {token}"},
     )
-    assert resp.status_code == 204
+    assert resp.status_code == 403
 
 
 def test_list_unauthorized(client: TestClient):
-    resp = client.get("/api/v1/users")
-    assert resp.status_code == 422
+    resp = client.get("/api/v1/admin/users")
+    # S12：未登录统一 401（此前误返 422）
+    assert resp.status_code == 401

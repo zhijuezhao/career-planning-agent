@@ -1,17 +1,44 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.dimensions.rubrics import RUBRIC_VERSION
 from app.core.llm.embeddings import get_embeddings
 from app.core.resume_agent.embedding_text import build_portrait_text
 from app.domain.models.profile_snapshot import ProfileSnapshot
 from app.domain.models.student_profile import StudentProfile
 
 logger = logging.getLogger(__name__)
+
+#: `p1/p2/...` 的自然序（`p2` 必须排在 `p10` 前），用于证据池稳定化
+_POOL_ID_RE = re.compile(r"^p(\d+)$")
+
+
+def _stable_evidence_pool(form_raw: dict) -> list[dict]:
+    """把表单里的证据池按 id **稳定排序**（同内容每次序列化完全一致）。
+
+    为什么必须：快照去重比较 `form_raw_json == 当前 form`。证据池若顺序抖动，
+    同一份画像每次点"生成"都会"看起来变了"→ 重复建快照。
+    """
+    raw = form_raw.get("evidence_pool")
+    if not isinstance(raw, list):
+        return []
+    items = [item for item in raw if isinstance(item, dict)]
+
+    def key(item: dict) -> tuple[int, int, str]:
+        value = str(item.get("id") or "")
+        match = _POOL_ID_RE.match(value)
+        if match:
+            return (0, int(match.group(1)), "")
+        return (1, 0, value)
+
+    return sorted(items, key=key)
+
 
 # Vector(1024) NOT NULL 且无 server default：pgvector 拒绝 0 维向量，
 # embedding 不可用时一律用零向量占位（快照创建绝不因 embedding 失败）。
@@ -70,6 +97,10 @@ async def create_profile_snapshot(user_id: int, db: AsyncSession) -> ProfileSnap
         await db.flush()
 
     form_raw = dict(form_row.resume_form) if form_row.resume_form else {}
+    # 证据池稳定化：只规范顺序，不增删条目；表单里没有该键就不补（保持旧表单形状）
+    evidence_pool = _stable_evidence_pool(form_raw)
+    if "evidence_pool" in form_raw:
+        form_raw["evidence_pool"] = evidence_pool
 
     # 去重：user 最新快照的 form_raw_json == 当前 form → 直接返回既有（不变更）
     existing = (
@@ -107,10 +138,15 @@ async def create_profile_snapshot(user_id: int, db: AsyncSession) -> ProfileSnap
         form_raw_json=form_raw,
         five_layers_json=five_layers,
         six_dim_scores_json=dims,
+        # 证据池随快照冻结；single 模式/旧表单没有证据 → NULL（读取侧按 []）
+        evidence_pool_json=evidence_pool or None,
         embedding=vec,
         serial_no=uuid.uuid4(),
         description="",
         matched_at=None,
+        # 2026-10-25 十分制：优先用表单里带回来的版本（解析时写入），
+        # 否则落当前版本 —— 匹配端严格模式据此判断"能不能和岗位画像混算"。
+        rubric_version=form_raw.get("rubric_version") or RUBRIC_VERSION,
     )
     db.add(snap)
     await db.commit()

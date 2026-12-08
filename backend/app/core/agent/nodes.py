@@ -7,6 +7,8 @@ from langchain_core.tools import BaseTool
 from langgraph.graph import add_messages
 from loguru import logger
 
+from app.core.llm.usage import usage_or_warn
+
 # 说明（2026-09-25）：
 # 依赖通过 **RunnableConfig.configurable** 逐次调用传入，不使用模块级全局。
 # 曾经出现过一版用 `set_agent_context()` 全局变量传 llm/tools 的实现 —— 那是**并发不安全**的：
@@ -82,13 +84,28 @@ def _inject_runtime_args(
     return args
 
 
+def _record_usage(sink: Any, message: Any) -> None:
+    """把一次 LLM 调用的用量追加进 ``usage_sink``（#16，2026-10-22）。
+
+    `usage_sink` 与 `viz_sink` 同构 —— 都是调用点塞进 ``configurable`` 的 list，
+    节点负责往里填，**调用方负责消费**（这里不碰 DB、不发 SSE）。
+
+    ⚠️ **绝不抛异常**：计量是旁路，供应商不回报 usage、字段形状变了、sink 没给，
+    都只能导致"这次记 0"，不能让整轮对话失败。
+    """
+    if not isinstance(sink, list):
+        return
+    sink.append(usage_or_warn(message, function_key="chat"))
+
+
 async def call_model(state: AgentState, config: RunnableConfig | None = None) -> dict[str, Any]:
     """Invoke the LLM with the current message list.
 
     Expects ``config["configurable"]["llm"]`` to be a ``BaseChatModel``
     with tools already bound (via ``.bind_tools()``).
     """
-    llm: BaseChatModel | None = (config or {}).get("configurable", {}).get("llm")
+    configurable = (config or {}).get("configurable", {}) or {}
+    llm: BaseChatModel | None = configurable.get("llm")
     if llm is None:
         raise ValueError(
             "Agent 缺少 llm：请通过 config['configurable']['llm'] 传入已 bind_tools 的模型"
@@ -96,6 +113,7 @@ async def call_model(state: AgentState, config: RunnableConfig | None = None) ->
 
     messages = state["messages"]
     response = await llm.ainvoke(messages)
+    _record_usage(configurable.get("usage_sink"), response)
     logger.info(
         "Agent call_model | msg_count={} | tool_calls={}", len(messages), len(response.tool_calls)
     )

@@ -21,6 +21,7 @@ from app.core.dimensions.rubrics import (
     LEVEL_MEANING,
     RUBRIC_VERSION,
     RUBRICS,
+    SCORING_RULES,
     render_rubric,
     validate_rubrics,
 )
@@ -65,10 +66,14 @@ class TestBothSidesSameDimensions:
 
     @pytest.mark.parametrize("side", ["candidate", "job"])
     def test_anchors_are_complete_and_ordered(self, side):
+        """2026-10-25 十分制：每维 10 条行为锚点 + 每子维三档锚点，一个都不许少。"""
         for dim, spec in RUBRICS[side].items():
-            assert sorted(spec["anchors"]) == [1, 2, 3, 4, 5], (side, dim)
-            for level in (1, 2, 3, 4, 5):
+            assert sorted(spec["anchors"]) == list(range(1, 11)), (side, dim)
+            for level in range(1, 11):
                 assert spec["anchors"][level].strip(), f"{side}/{dim}/{level} 锚点为空"
+            for sub, bands in spec["sub_anchors"].items():
+                assert set(bands) == {"low", "ok", "high"}, (side, dim, sub)
+                assert all(str(v).strip() for v in bands.values()), (side, dim, sub)
 
 
 class TestRubricsAreNotCopied:
@@ -81,10 +86,10 @@ class TestRubricsAreNotCopied:
         )
 
     @pytest.mark.parametrize("dim", list(DIMENSIONS))
-    def test_all_five_anchors_differ_between_sides(self, dim):
+    def test_all_ten_anchors_differ_between_sides(self, dim):
         cand = RUBRICS["candidate"][dim]["anchors"]
         job = RUBRICS["job"][dim]["anchors"]
-        same = [level for level in (1, 2, 3, 4, 5) if cand[level] == job[level]]
+        same = [level for level in range(1, 11) if cand[level] == job[level]]
         assert not same, f"{dim} 的 {same} 档两侧文字相同 —— 侧重点没分开"
 
     @pytest.mark.parametrize("dim", list(DIMENSIONS))
@@ -109,8 +114,19 @@ class TestRenderRubric:
             assert dim in text, f"{side} 渲染结果缺维度 {dim}"
             for sub in DIMENSIONS[dim]:
                 assert sub in text, f"{side} 渲染结果缺子维度 {sub}"
-            for level in (1, 2, 3, 4, 5):
+            for level in range(1, 11):
                 assert f"{level} 分" in text
+
+    @pytest.mark.parametrize("side", ["candidate", "job"])
+    def test_renders_scale_and_scoring_rules(self, side):
+        """量表宪法必须真的进了提示词：1–10 量程 + 7 条手则 + 缺证据 null。"""
+        text = render_rubric(side)
+        assert "1–10 分制" in text
+        assert "保留 1 位小数" in text
+        assert "无证据就留空" in text
+        assert "禁止整排同值" in text
+        for index, rule in enumerate(SCORING_RULES, start=1):
+            assert f"{index}. {rule}" in text
 
     def test_two_sides_render_differently(self):
         assert render_rubric("candidate") != render_rubric("job")
