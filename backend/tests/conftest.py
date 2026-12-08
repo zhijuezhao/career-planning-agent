@@ -432,3 +432,108 @@ def offline_report_llm():
 
     with patch.object(report_builder, "get_llm_gateway", lambda: fake_gateway):
         yield
+
+
+# ── 模型配置全局保险（2026-12-08）──────────────────────────────────────────────
+# 测试直连 dev 库（见文件顶部 test_engine）。历史事故：用例通过管理端接口解绑
+# `llm_routes`，把真实绑定删掉且没有任何报错，抽取/画像/聚合随后全部拿到骨架结果
+# （详见 test_admin_llm_config.clean_llm_registry 的注释）。那次只在单个模块里加了
+# 还原；这里是**会话级兜底**，保护管理端里配置的真实供应商、模型、路由：
+#   会话开始 → 给三张表里当时存在的行拍快照
+#   会话结束 → 逐行比对，被改/被删的按快照写回，并用 warning 列出还原了什么
+# 快照只收“会话开始前就存在”的行，所以测试自己造的数据不会被当成真实数据复活；
+# 已知的测试供应商前缀在此排除，防止上次中断的残留被写回。
+
+_LLM_CONFIG_TEST_PROVIDER_PREFIXES = ("b21_", "p4tool_", "l1p_")
+
+
+async def _snapshot_llm_config() -> list[tuple]:
+    from sqlalchemy import MetaData, Table, select
+
+    meta = MetaData()
+    tables: dict[str, Table] = {}
+    async with test_engine.connect() as conn:
+        for name in ("llm_providers", "llm_models", "llm_routes"):
+            tables[name] = await conn.run_sync(lambda sync, n=name: Table(n, meta, autoload_with=sync))
+    async with test_session_factory() as session:
+        rows = {
+            name: [dict(row) for row in (await session.execute(select(table))).mappings()]
+            for name, table in tables.items()
+        }
+    kept_providers = {
+        row["id"]
+        for row in rows["llm_providers"]
+        if not str(row.get("name") or "").startswith(_LLM_CONFIG_TEST_PROVIDER_PREFIXES)
+    }
+    kept_models = {row["id"] for row in rows["llm_models"] if row.get("provider_id") in kept_providers}
+    return [
+        (tables["llm_providers"], "id", [row for row in rows["llm_providers"] if row["id"] in kept_providers]),
+        (tables["llm_models"], "id", [row for row in rows["llm_models"] if row["id"] in kept_models]),
+        (
+            tables["llm_routes"],
+            "function_key",
+            [row for row in rows["llm_routes"] if row.get("model_id") in kept_models],
+        ),
+    ]
+
+
+async def _restore_llm_config(snapshot: list[tuple]) -> list[str]:
+    from sqlalchemy import select
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    notes: list[str] = []
+    async with test_session_factory() as session:
+        for table, key, rows in snapshot:
+            current = {
+                row[key]: dict(row)
+                for row in (await session.execute(select(table))).mappings()
+            }
+            for row in rows:
+                now = current.get(row[key])
+                # 仅 id/created_at/updated_at 变化 = 行被删后重建（功能字段一致），不算改动
+                changed = [
+                    col
+                    for col, value in row.items()
+                    if now is None or (now.get(col) != value and col not in ("id", "created_at", "updated_at"))
+                ]
+                if now is not None and not changed:
+                    continue
+                await session.execute(
+                    pg_insert(table)
+                    .values(**row)
+                    .on_conflict_do_update(index_elements=[table.c[key]], set_=row)
+                )
+                notes.append(
+                    f"{table.name}.{key}={row[key]} "
+                    + (f"被删除 → 已写回" if now is None else f"被修改（{', '.join(changed)}）→ 已还原")
+                )
+        await session.commit()
+    return notes
+
+
+@pytest.fixture(scope="session", autouse=True)
+def protect_llm_config():
+    """会话级兜底：任何用例改动了真实模型配置，结束后按快照还原并告警。"""
+    import warnings
+
+    try:
+        snapshot = asyncio.run(_snapshot_llm_config())
+    except Exception as exc:  # noqa: BLE001 - 表未迁移时不能阻塞测试
+        warnings.warn(f"模型配置保护未启用（读取失败）：{exc}", stacklevel=1)
+        yield
+        return
+    yield
+    try:
+        notes = asyncio.run(_restore_llm_config(snapshot))
+    except Exception as exc:  # noqa: BLE001 - 还原失败要让人看见，但不能盖掉用例结果
+        warnings.warn(f"模型配置保护还原失败，请立即检查 llm_* 三张表：{exc}", stacklevel=1)
+        return
+    if notes:
+        from app.core.llm.registry import clear_registry_snapshot, invalidate_llm_registry
+
+        clear_registry_snapshot()
+        invalidate_llm_registry()
+        warnings.warn(
+            "测试改动了真实的模型配置，已按会话开始时的快照还原：\n" + "\n".join(notes),
+            stacklevel=1,
+        )
