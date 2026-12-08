@@ -69,6 +69,8 @@ export interface ImportOverviewData {
   total_jobs: number
   pending: number
   processing: number
+  /** 切片闸门暂停中（等管理员确认继续下一片）—— #32 补上的桶 */
+  awaiting_confirmation: number
   completed: number
   failed: number
   total_rows: number
@@ -152,9 +154,12 @@ export function jobCategoryOption(rows: CategoryPoint[]): EChartsCoreOption {
 }
 
 export function importStatusOption(data: ImportOverviewData): EChartsCoreOption {
+  // ⚠️ 这四项 + 「待确认」必须覆盖后端 `import_job.IMPORT_STATUSES` 的全部状态，
+  // 否则饼图之和会小于 `total_jobs`（#32 就是漏了「待确认」导致总数对不上）。
   const items = [
     { name: '成功', value: data.completed, color: CHART_COLORS.success },
     { name: '失败', value: data.failed, color: CHART_COLORS.danger },
+    { name: '待确认', value: data.awaiting_confirmation, color: CHART_COLORS.primary },
     { name: '处理中', value: data.processing, color: CHART_COLORS.warning },
     { name: '待处理', value: data.pending, color: CHART_COLORS.axis },
   ].filter((item) => item.value > 0)

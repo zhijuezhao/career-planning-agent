@@ -1,66 +1,62 @@
+<script setup lang="ts">
 /**
  * 聊天消息组件
- * 展示单条消息，支持用户/AI两种角色样式
- * 支持流式打字效果（streaming模式）
+ * - 用户：纯文本气泡
+ * - AI：Markdown 渲染（复用 ReportMarkdown）+ 可视化载荷（ChatViz）
+ * - 流式期间用纯文本 + 光标，避免每帧重解析 Markdown
  */
-<script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { UserFilled, Cpu } from '@element-plus/icons-vue'
+import ReportMarkdown from '@/components/ReportMarkdown.vue'
+import ChatViz from '@/components/ChatViz.vue'
+import type { ChatViz as ChatVizType } from '@/api/chat'
 
 interface Props {
   role: 'user' | 'assistant'
   content: string
   streaming?: boolean
+  viz?: ChatVizType[] | null
 }
 
 const props = withDefaults(defineProps<Props>(), {
   streaming: false,
+  viz: null,
 })
 
-// 流式显示的内容（打字机效果）
 const displayContent = ref('')
-const isStreaming = ref(false)
 
-// 监听content变化，实现流式打字效果
 watch(
   () => props.content,
   (newVal) => {
-    if (!props.streaming) {
-      displayContent.value = newVal
-      return
-    }
-
-    // 流式模式：直接显示完整内容（浏览器渲染更快）
     displayContent.value = newVal
-    if (newVal.length > 0) {
-      isStreaming.value = true
-    }
   },
-  { immediate: true }
+  { immediate: true },
 )
 
-// 是否为AI消息
 const isAssistant = computed(() => props.role === 'assistant')
 </script>
 
 <template>
   <div class="chat-message" :class="{ 'is-user': !isAssistant, 'is-assistant': isAssistant }">
-    <!-- 头像 -->
     <div class="message-avatar" :class="isAssistant ? 'avatar-ai' : 'avatar-user'">
-      <el-icon :size="16">
+      <el-icon :size="15">
         <Cpu v-if="isAssistant" />
         <UserFilled v-else />
       </el-icon>
     </div>
 
-    <!-- 消息内容 -->
     <div class="message-body">
-      <div class="message-role-label">
-        {{ isAssistant ? 'AI 职业规划师' : '我' }}
-      </div>
+      <div class="message-role-label">{{ isAssistant ? 'AI 职业规划师' : '我' }}</div>
+
       <div class="message-bubble">
-        <p class="message-text">{{ displayContent }}<span v-if="streaming && isStreaming" class="typing-cursor" /></p>
+        <template v-if="isAssistant">
+          <div v-if="streaming" class="message-text">{{ displayContent }}<span class="typing-cursor" /></div>
+          <ReportMarkdown v-else-if="displayContent" :text="displayContent" />
+        </template>
+        <p v-else class="message-text">{{ displayContent }}</p>
       </div>
+
+      <ChatViz v-for="(item, index) in viz ?? []" :key="index" :viz="item" />
     </div>
   </div>
 </template>
@@ -68,104 +64,99 @@ const isAssistant = computed(() => props.role === 'assistant')
 <style scoped>
 .chat-message {
   display: flex;
-  gap: var(--space-3);
-  margin-bottom: var(--space-5);
-  animation: messageSlideIn 0.3s var(--ease-out);
+  gap: 9px;
+  margin-bottom: 14px;
+  animation: messageSlideIn 0.28s var(--ease);
 }
-
 @keyframes messageSlideIn {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
   }
 }
-
 .is-user {
   flex-direction: row-reverse;
 }
 
-/* 头像 */
 .message-avatar {
-  width: 36px;
-  height: 36px;
+  flex: none;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
   color: #fff;
 }
-
 .avatar-ai {
-  background: var(--c-brand-gradient);
+  background: linear-gradient(135deg, var(--acc), var(--acc-fill));
 }
-
 .avatar-user {
-  background: linear-gradient(135deg, #22c55e, #16a34a);
+  background: var(--line);
+  color: var(--ink-2);
 }
 
-/* 消息主体 */
 .message-body {
-  max-width: 70%;
+  max-width: 78%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: 4px;
 }
-
 .is-user .message-body {
   align-items: flex-end;
 }
-
 .message-role-label {
-  font-size: 12px;
-  color: var(--c-text-3);
-  padding: 0 var(--space-1);
+  padding: 0 2px;
+  font-size: 9.5px;
+  color: var(--ink-3);
 }
 
-/* 气泡 */
 .message-bubble {
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-lg);
-  line-height: 1.7;
-  font-size: 14px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.85;
   word-break: break-word;
 }
-
 .is-assistant .message-bubble {
-  background: var(--c-surface);
-  border: 1px solid var(--c-bg-mute);
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-top-left-radius: 4px;
-  color: var(--c-text-1);
+  color: var(--ink-2);
 }
-
 .is-user .message-bubble {
-  background: var(--c-brand);
-  color: #fff;
+  background: var(--acc-soft);
+  border: 1px solid rgba(37, 99, 235, 0.2);
   border-top-right-radius: 4px;
+  color: var(--ink);
 }
-
 .message-text {
   margin: 0;
   white-space: pre-wrap;
 }
 
-/* 流式打字光标 */
 .typing-cursor {
   display: inline-block;
   width: 2px;
-  height: 16px;
-  background: var(--c-brand);
+  height: 14px;
   margin-left: 2px;
-  animation: blink 0.8s infinite;
+  background: var(--acc);
   vertical-align: text-bottom;
+  animation: blink 0.8s infinite;
 }
-
 @keyframes blink {
-  0%, 50% { opacity: 1; }
-  51%, 100% { opacity: 0; }
+  0%,
+  50% {
+    opacity: 1;
+  }
+  51%,
+  100% {
+    opacity: 0;
+  }
 }
 </style>

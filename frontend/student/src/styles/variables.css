@@ -1,41 +1,49 @@
+/* ==========================================================================
+ * 兼容层：旧变量名 → 新设计令牌
+ * --------------------------------------------------------------------------
+ * 现有 40+ 个组件仍按旧名引用（--c-brand / --c-text-2 / --radius-md ...）。
+ * 这里把旧名映射到 tokens.css 的新令牌，做到「换令牌即换肤」，页面代码零改动。
+ * 新代码请直接用 tokens.css 里的 --acc / --surface / --r 等，不要再加旧名。
+ * ========================================================================== */
+
 :root {
-  /* Brand Colors */
-  --c-brand: #6366f1;
-  --c-brand-light: #818cf8;
-  --c-brand-lighter: #e0e7ff;
-  --c-brand-dark: #4f46e5;
-  --c-brand-gradient: linear-gradient(135deg, #6366f1, #8b5cf6);
+  /* ── 品牌色（旧名 → 蓝调令牌）───────────────────────────────────────── */
+  --c-brand: var(--acc);
+  --c-brand-light: #60a5fa;
+  --c-brand-lighter: var(--acc-soft);
+  --c-brand-dark: #1d4ed8;
+  --c-brand-gradient: linear-gradient(135deg, #2563eb, #60a5fa);
 
-  /* Neutral Palette */
-  --c-bg: #f8fafc;
-  --c-bg-soft: #f1f5f9;
-  --c-bg-mute: #e2e8f0;
-  --c-surface: #ffffff;
-  --c-text-1: #0f172a;
-  --c-text-2: #475569;
-  --c-text-3: #94a3b8;
+  /* ── 中性色 ─────────────────────────────────────────────────────────── */
+  --c-bg: var(--bg-page);
+  --c-bg-soft: var(--surface-3);
+  --c-bg-mute: var(--line);
+  --c-surface: var(--surface);
+  --c-text-1: var(--ink);
+  --c-text-2: var(--ink-2);
+  --c-text-3: var(--ink-3);
 
-  /* Semantic Colors */
-  --c-success: #22c55e;
-  --c-warning: #f59e0b;
-  --c-danger: #ef4444;
-  --c-info: #3b82f6;
+  /* ── 语义色 ─────────────────────────────────────────────────────────── */
+  --c-success: var(--ok);
+  --c-warning: var(--warn);
+  --c-danger: var(--danger);
+  --c-info: #38bdf8;
 
-  /* Shadows */
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.07), 0 2px 4px -2px rgba(0, 0, 0, 0.05);
-  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -4px rgba(0, 0, 0, 0.05);
-  --shadow-lift: 0 14px 28px rgba(0, 0, 0, 0.1), 0 6px 10px rgba(0, 0, 0, 0.06);
+  /* ── 阴影（旧名保留，统一换成低饱和蓝调）───────────────────────────── */
+  --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-sm: 0 1px 3px rgba(16, 24, 40, 0.06), 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-md: 0 4px 6px -1px rgba(16, 24, 40, 0.07), 0 2px 4px -2px rgba(16, 24, 40, 0.05);
+  --shadow-lg: 0 10px 15px -3px rgba(16, 24, 40, 0.08), 0 4px 6px -4px rgba(16, 24, 40, 0.05);
+  --shadow-lift: 0 18px 44px -22px rgba(37, 99, 235, 0.26);
 
-  /* Border Radius */
-  --radius-sm: 8px;
+  /* ── 圆角 ───────────────────────────────────────────────────────────── */
+  --radius-sm: var(--r-sm);
   --radius-md: 12px;
-  --radius-lg: 16px;
+  --radius-lg: var(--r);
   --radius-xl: 20px;
   --radius-full: 9999px;
 
-  /* Spacing */
+  /* ── 间距 ───────────────────────────────────────────────────────────── */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -44,20 +52,21 @@
   --space-6: 24px;
   --space-8: 32px;
   --space-12: 48px;
+  --space-14: 56px;
   --space-16: 64px;
 
-  /* Transitions */
+  /* ── 动效 ───────────────────────────────────────────────────────────── */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --duration-fast: 150ms;
   --duration-normal: 250ms;
   --duration-slow: 400ms;
 
-  /* Typography */
-  --font-sans: 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  /* ── 字体 ───────────────────────────────────────────────────────────── */
+  --font-sans: var(--font-family);
   --font-display: 'Noto Serif SC', 'Songti SC', serif;
 
-  /* Stage accent colors (low saturation; stepper nodes & stage labels only) */
+  /* ── 引导阶段强调色（低饱和；仅步骤节点与阶段标签）──────────────────── */
   --c-stage-start: #64748b;
   --c-stage-upload: #94a3b8;
   --c-stage-parsing: #38bdf8;
@@ -65,34 +74,46 @@
   --c-stage-matching: #fbbf24;
   --c-stage-career: #a78bfa;
   --c-stage-report: #fb7185;
-  --c-stage-done: #6366f1;
+  --c-stage-done: var(--acc);
 
-  /* Layout */
+  /* ── 布局 ───────────────────────────────────────────────────────────── */
   --sidebar-width: 64px;
   --header-height: 64px;
 
-  /* Element Plus Override */
-  --el-color-primary: var(--c-brand);
-  --el-color-primary-light-3: var(--c-brand-light);
-  --el-color-primary-light-5: #a5b4fc;
-  --el-color-primary-light-7: #c7d2fe;
-  --el-color-primary-light-8: #ddd6fe;
-  --el-color-primary-light-9: var(--c-brand-lighter);
-  --el-color-primary-dark-2: var(--c-brand-dark);
-  --el-border-radius-base: var(--radius-sm);
-  --el-font-family: var(--font-sans);
-
-  /* Typography scale */
+  /* ── 字号 ───────────────────────────────────────────────────────────── */
   --text-xs: 12px;
   --text-sm: 13px;
   --text-base: 14px;
 
-  /* Spacing */
-  --space-14: 56px;
+  /* ── Element Plus 覆盖 ──────────────────────────────────────────────── */
+  --el-color-primary: var(--acc);
+  --el-color-primary-light-3: #60a5fa;
+  --el-color-primary-light-5: #93c5fd;
+  --el-color-primary-light-7: #bfdbfe;
+  --el-color-primary-light-8: #dbeafe;
+  --el-color-primary-light-9: var(--acc-soft);
+  --el-color-primary-dark-2: #1d4ed8;
+  --el-color-success: var(--ok);
+  --el-color-warning: var(--warn);
+  --el-color-danger: var(--danger);
+  --el-text-color-primary: var(--ink);
+  --el-text-color-regular: var(--ink-2);
+  --el-text-color-secondary: var(--ink-3);
+  --el-border-color: var(--line);
+  --el-border-color-light: var(--line-2);
+  --el-bg-color: var(--surface);
+  --el-bg-color-page: var(--bg-page);
+  --el-border-radius-base: var(--r-sm);
+  --el-font-family: var(--font-family);
 }
 
 /* 全站唯一允许的呼吸 keyframe（欢迎页 logo 使用） */
 @keyframes breathing {
-  0%, 100% { opacity: 1 }
-  50% { opacity: .55 }
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
 }

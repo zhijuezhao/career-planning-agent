@@ -19,6 +19,9 @@ class Resume(Base):
     page_count: Mapped[int | None] = mapped_column(Integer)
     raw_text: Mapped[str | None] = mapped_column(Text)
     parsed_data: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default="{}")
+    #: 缺失维度的补充记录（Step 13）：每轮填了什么、重评前后分数。
+    #: 用户填的内容**不进 `parsed_data`** —— 那是模型原始输出，混进去就无法复盘。
+    supplement_json: Mapped[dict | None] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="uploaded", server_default="uploaded")
     error_message: Mapped[str | None] = mapped_column(Text)
     version: Mapped[int] = mapped_column(Integer, default=1)

@@ -14,6 +14,18 @@ DEFAULT_ALLOWED_DOMAINS = {
     "fe-api.zhaopin.com",
 }
 
+COMPUTER_TITLE_PATTERNS = (
+    "开发", "前端", "后端", "java", "python", "c++", "c#", "golang", "go开发",
+    "测试", "运维", "算法", "数据", "产品", "ui", "设计", "安全", "网络",
+    "嵌入式", "云计算", "数据库", "实施", "技术支持", "it", "软件", "硬件",
+    "人工智能", "ai", "大模型", "agent", "程序员", "架构", "研发", "游戏",
+)
+
+
+def is_computer_title(title: str) -> bool:
+    text = (title or "").lower()
+    return any(word in text for word in COMPUTER_TITLE_PATTERNS)
+
 
 def screen(row: RawJobRow, allowed_domains: set[str] | None = None) -> tuple[bool, str | None, str | None]:
     """返回 `(通过, reject_code, reject_reason)`。"""
@@ -35,4 +47,4 @@ def screen(row: RawJobRow, allowed_domains: set[str] | None = None) -> tuple[boo
     return True, None, None
 
 
-__all__ = ["DEFAULT_ALLOWED_DOMAINS", "screen"]
+__all__ = ["COMPUTER_TITLE_PATTERNS", "DEFAULT_ALLOWED_DOMAINS", "is_computer_title", "screen"]

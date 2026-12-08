@@ -142,6 +142,25 @@ class TestJobCatalog:
         result = asyncio.run(_call())
         assert "还没有岗位" in result.text
         assert result.viz == []
+        assert result.sources == []  # #21：没有数据就没有依据，不许编
+
+    # ── #21 引用溯源（2026-10-22）────────────────────────────────────────────
+
+    def test_list_mode_sources_trace_back_to_job_rows(self):
+        """列出的每一行都要能追溯回**具体岗位画像**（id + 名称）。"""
+        result, _ = self._run({"mode": "list", "limit": 3})
+
+        assert len(result.sources) == 3
+        assert all(item["kind"] == "job" for item in result.sources)
+        assert all(isinstance(item["id"], int) and item["id"] > 0 for item in result.sources)
+        assert all(item.get("title") for item in result.sources)
+        # 与表格行数一一对应（不是另查一遍，是同一批行）
+        assert len(result.sources) == len(result.viz[0]["rows"])
+
+    def test_distribution_sources_is_aggregate(self):
+        """分布图是**全库聚合**，不是某几行 → 只能记总量，不能假装有行级依据。"""
+        result, total = self._run({"mode": "distribution"})
+        assert result.sources == [{"kind": "aggregate", "total": total}]
 
 
 class _EmptyResultSession:

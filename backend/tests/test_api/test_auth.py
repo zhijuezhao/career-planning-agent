@@ -37,7 +37,8 @@ def test_register_duplicate_username(client):
         "password": "otherpass123",
     })
     assert resp.status_code == 400
-    assert "Username already exists" in resp.json()["detail"]
+    # F11：用户名/邮箱占用统一文案，避免按字段枚举
+    assert "已被占用" in resp.json()["detail"]
 
 
 def test_login_success(client):
@@ -90,7 +91,8 @@ def test_get_me_authenticated(client):
 
 def test_get_me_unauthorized(client):
     resp = client.get("/api/v1/auth/me")
-    assert resp.status_code == 422
+    # S12：未登录统一 401（此前因 Header(...) 必填误返 422）
+    assert resp.status_code == 401
 
 
 def test_get_me_invalid_token(client):

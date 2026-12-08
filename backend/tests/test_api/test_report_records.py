@@ -114,9 +114,21 @@ def _poll_until_done(client, headers, task_id, tries=40, interval=0.1):
 def make_snap(client, authed_user):
     """Seed resume_form → snapshot → poll done → return snapshot_id."""
     headers = authed_user["headers"]
+    # Step 13：快照闸门要求六维齐全（有分或显式声明"暂时没有"），否则 422
     form = {
         "basic_info": {"name": "张三", "school": "XX大学", "degree": "本科"},
         "intention": {"target_position": ["后端开发"], "target_city": ["上海"]},
+        "six_dim_scores": {
+            dim: 6.0
+            for dim in (
+                "专业技术能力",
+                "实践经验背景",
+                "通用软素质",
+                "职业匹配度",
+                "成长潜力",
+                "基础资质条件",
+            )
+        },
     }
     r = client.put("/api/v1/profile", json={"resume_form": form}, headers=headers)
     assert r.status_code == 200, r.text

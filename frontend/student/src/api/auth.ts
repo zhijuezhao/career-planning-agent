@@ -37,13 +37,17 @@ export function getToken(): string {
   return localStorage.getItem(TOKEN_KEY) || ''
 }
 
+export function clearToken(): void {
+  localStorage.removeItem(TOKEN_KEY)
+}
+
 export const authApi = {
   login: (data: LoginParams) =>
-    request.post<any, TokenResponse>('/auth/login', data),
+    request.post<TokenResponse, TokenResponse>('/auth/login', data),
 
   register: (data: RegisterParams) =>
-    request.post<any, UserInfo>('/auth/register', data),
+    request.post<UserInfo, UserInfo>('/auth/register', data),
 
   getMe: () =>
-    request.get<any, UserInfo>('/auth/me'),
+    request.get<UserInfo, UserInfo>('/auth/me'),
 }

@@ -395,10 +395,17 @@ class ImportOverview(BaseModel):
 
     注意语义：`total_rows/success_rows/error_rows` 是**所有任务求和**，不是单次导入。
     其中 `success_rows` 在 S7-4（真实落库）落地后会等于「实际入库条数」。
+
+    ⚠️ **分桶必须覆盖 `import_job.IMPORT_STATUSES` 里的每一个状态**（#32，2026-10-22）：
+    `total_jobs` 是"所有状态求和"，漏一个桶就会出现「总数 ≠ 明细之和」。
+    `awaiting_confirmation` 就是被漏掉过的那个（B3 切片闸门会真实产生它）。
     """
+
     total_jobs: int
     pending: int
     processing: int
+    #: 切片闸门暂停中（等管理员确认继续下一片）—— #32 补上的桶
+    awaiting_confirmation: int = 0
     completed: int
     failed: int
     total_rows: int

@@ -1,41 +1,26 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.v1.admin.auth import require_admin
+from app.api.v1._params import IDPath
 from app.api.v1.auth import require_auth
 from app.domain.models.user import User
 from app.infrastructure.database import get_db
-from app.schemas.user import UserListResponse, UserResponse, UserUpdate
+from app.schemas.user import UserResponse, UserUpdate
 
 router = APIRouter()
 
 
-@router.get("", response_model=UserListResponse)
-async def list_users(
-    skip: int = Query(0, ge=0),
-    limit: int = Query(20, ge=1, le=100),
-    current_user: User = Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
-):
-    count_stmt = select(func.count()).select_from(User)
-    total = (await db.execute(count_stmt)).scalar() or 0
-
-    stmt = select(User).offset(skip).limit(limit).order_by(User.id)
-    result = await db.execute(stmt)
-    users = result.scalars().all()
-
-    return UserListResponse(
-        total=total,
-        items=[UserResponse.model_validate(u) for u in users],
-    )
+# F1（S12）：原先这里的 GET ""（管理员列表）挂在学生命名空间，与管理端
+# `/api/v1/admin/users` 重复且契约不一致；已移除，管理端统一走 admin 路由。
+# /users/{user_id} 保留为「本人读写」自助接口。
 
 
 @router.get("/{user_id}", response_model=UserResponse)
 async def get_user(
-    user_id: int,
+    user_id: IDPath,
     current_user: User = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
@@ -49,7 +34,7 @@ async def get_user(
 
 @router.put("/{user_id}", response_model=UserResponse)
 async def update_user(
-    user_id: int,
+    user_id: IDPath,
     data: UserUpdate,
     current_user: User = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
@@ -66,9 +51,12 @@ async def update_user(
     if not update_data:
         raise HTTPException(status_code=400, detail="No fields to update")
 
-    # Only admin can change role
-    if "role" in update_data and current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Only admin can change role")
+    # role 与 status 都是「平台级状态」，仅 admin 可改。
+    # 学生改 status=0 会把自己禁用，而 require_auth 对 status!=1 直接 403，
+    # 导致连「改回 1」的请求也被拦下（自锁死闭环，2026-11-22 靶场 M-1）。
+    for field in ("role", "status"):
+        if field in update_data and current_user.role != "admin":
+            raise HTTPException(status_code=403, detail=f"Only admin can change {field}")
 
     if "email" in update_data and update_data["email"] is not None:
         existing = await db.execute(
@@ -87,12 +75,13 @@ async def update_user(
 
 @router.delete("/{user_id}", status_code=204)
 async def delete_user(
-    user_id: int,
+    user_id: IDPath,
     current_user: User = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    if current_user.role != "admin" and current_user.id != user_id:
-        raise HTTPException(status_code=403, detail="Permission denied")
+    # 仅 admin 可删除用户（F3）：本人自删不可逆，学生注销走管理员流程。
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Only admin can delete users")
 
     user = await db.get(User, user_id)
     if user is None:

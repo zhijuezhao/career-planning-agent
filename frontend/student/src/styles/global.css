@@ -18,6 +18,16 @@ body,
   color: var(--c-text-1);
 }
 
+/* Element Plus 表单/按钮继承站点字体（EP 默认回落 Arial，与中文字体不一致） */
+.el-button,
+.el-input__inner,
+.el-textarea__inner,
+.el-select__placeholder,
+.el-message,
+.el-dialog__title {
+  font-family: inherit;
+}
+
 /* Custom Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
@@ -64,3 +74,234 @@ body,
 .stagger-item:nth-child(6) { animation-delay: 300ms; }
 .stagger-item:nth-child(7) { animation-delay: 360ms; }
 .stagger-item:nth-child(8) { animation-delay: 420ms; }
+
+/* ==========================================================================
+ * 层叠上下文
+ * AppBackground 固定在 z-index 0；页面根元素抬到 1，保证背景不会盖住内容。
+ * ========================================================================== */
+#app > :not(.app-bg) {
+  position: relative;
+  z-index: 1;
+}
+
+/* ==========================================================================
+ * 基础 UI class
+ * --------------------------------------------------------------------------
+ * 统一加 u- 前缀：页面内已有 .card / .tag 等同名 scoped 类（JobsView、
+ * GuideMatchView），加前缀可避免本层样式串到旧页面上去。
+ * ========================================================================== */
+
+/* 卡片 */
+.u-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  box-shadow: var(--sh);
+}
+.u-card-pad {
+  padding: 20px 22px;
+}
+.u-card-hover {
+  transition: transform 0.32s var(--ease), box-shadow 0.32s var(--ease), border-color 0.32s;
+}
+.u-card-hover:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--sh-h);
+  border-color: #dde4f0;
+}
+
+/* 按钮 */
+.u-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 0.2s var(--ease), box-shadow 0.2s, background 0.2s, border-color 0.2s;
+}
+.u-btn:hover {
+  transform: translateY(-1px);
+}
+.u-btn:active {
+  transform: translateY(0) scale(0.985);
+}
+.u-btn:disabled,
+.u-btn.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+}
+.u-btn--pri {
+  background: var(--acc);
+  color: #fff;
+  box-shadow: 0 6px 18px -8px var(--acc);
+}
+.u-btn--sec {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--ink);
+}
+.u-btn--sec:hover {
+  border-color: #c8d5e8;
+}
+.u-btn--ghost {
+  background: transparent;
+  color: var(--ink-2);
+}
+.u-btn--ghost:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+.u-btn--sm {
+  height: 30px;
+  padding: 0 11px;
+  gap: 5px;
+  font-size: 11.5px;
+  border-radius: var(--r-xs);
+}
+
+/* 标签 */
+.u-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: 10.5px;
+  line-height: 1;
+  white-space: nowrap;
+  background: var(--line-2);
+  color: var(--ink-2);
+}
+.u-tag--ok {
+  background: rgba(18, 183, 106, 0.1);
+  border-color: rgba(18, 183, 106, 0.24);
+  color: #067647;
+}
+.u-tag--warn {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.26);
+  color: #b26b00;
+}
+.u-tag--acc {
+  background: var(--acc-soft);
+  border-color: rgba(37, 99, 235, 0.2);
+  color: var(--acc);
+}
+.u-tag--muted {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--ink-3);
+}
+
+/* 选择片 */
+.u-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s, background 0.2s, transform 0.2s;
+}
+.u-chip:hover {
+  transform: translateY(-1px);
+  border-color: rgba(37, 99, 235, 0.42);
+}
+.u-chip.is-on {
+  background: var(--acc-soft);
+  border-color: rgba(37, 99, 235, 0.5);
+  color: var(--acc);
+  font-weight: 600;
+}
+
+/* 排版 */
+.u-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--acc);
+}
+.u-h1 {
+  font-size: clamp(26px, 2.2vw, 34px);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.028em;
+}
+.u-h2 {
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.018em;
+}
+.u-h3 {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.u-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.u-muted {
+  font-size: 12.5px;
+  line-height: 1.85;
+  color: var(--ink-2);
+}
+.u-tiny {
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+}
+
+/* 分隔线 */
+.u-divider {
+  height: 1px;
+  border: 0;
+  background: var(--line-2);
+}
+
+/* KPI 数字块（配 .u-num 用） */
+.u-kpi b {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+.u-kpi span {
+  display: block;
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+/* 降低动效偏好 */
+@media (prefers-reduced-motion: reduce) {
+  .u-btn:hover,
+  .u-chip:hover,
+  .u-card-hover:hover {
+    transform: none;
+  }
+}
+

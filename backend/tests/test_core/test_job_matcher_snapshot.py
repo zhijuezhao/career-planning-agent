@@ -5,11 +5,20 @@ Offline (no DB): the per-hit loop makes MULTIPLE session.execute calls
 side_effect list instead of one shared MagicMock.
 """
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from app.core.matching import match_user_to_jobs
 from app.domain.models.profile_snapshot import ProfileSnapshot
+
+
+#: 一个"像真的" embedding：1024 维、取值有区分度。
+#:
+#: ⚠️ 这里**不能**再用 `[0.1] * 1024` 这种常数占位向量：2026-10-24 起
+#: `_has_usable_vector()` 会把常数向量判定为退化（生产上它代表 embedding 服务失败），
+#: 直接跳过向量召回 → 本文件的用例会全部落空。真实 embedding 的 distinct 取值约 960。
+def _realistic_vector(seed: float = 0.1) -> list[float]:
+    return [((index * 37) % 101) / 101.0 * seed for index in range(1024)]
 
 
 def _snap(dims=None, embedding=None, sid=1, uid=1, pid=1):
@@ -17,7 +26,7 @@ def _snap(dims=None, embedding=None, sid=1, uid=1, pid=1):
         id=sid,
         user_id=uid,
         profile_id=pid,
-        embedding=embedding if embedding is not None else [0.1] * 1024,
+        embedding=embedding if embedding is not None else _realistic_vector(),
         six_dim_scores_json=dims if dims is not None else {"专业技术能力": 4.0, "团队协作": 3.5},
         form_raw_json={},
         five_layers_json={},
@@ -48,9 +57,14 @@ async def test_match_uses_snapshot_embedding_and_frozen_scores():
     weights_result = MagicMock()
     weights_result.scalars.return_value.all.return_value = [weight]
 
-    mock_session.execute = AsyncMock(side_effect=[search_result, ind_result, scores_result, weights_result])
+    mock_session.execute = AsyncMock(side_effect=[search_result, scores_result, weights_result])
 
-    results = await match_user_to_jobs(1, snap, top_k=5, session=mock_session)
+    # 2026-10-25 十分制：缺维不再被当成"岗位无要求 = 满匹配"，所以这里必须显式给岗位六维。
+    with patch(
+        "app.core.matching.job_matcher.job_dimension_scores",
+        new=AsyncMock(return_value={"专业技术能力": 5.0}),
+    ):
+        results = await match_user_to_jobs(1, snap, top_k=5, session=mock_session)
 
     assert len(results) == 1
     assert results[0]["job_profile_id"] == 10
@@ -97,7 +111,7 @@ async def test_search_uses_snapshot_embedding_not_topk_times_three():
     """match_user_to_jobs searches by snapshot.embedding with top_k passed through (R-5.3)."""
     from unittest.mock import patch
 
-    vec = [0.42] * 1024
+    vec = _realistic_vector(seed=0.42)
     snap = _snap(embedding=vec)
     mock_session = AsyncMock()
 

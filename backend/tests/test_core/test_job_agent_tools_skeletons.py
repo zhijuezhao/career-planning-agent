@@ -254,8 +254,10 @@ class TestPortraitBuilder:
         mock_gateway.ainvoke = AsyncMock(side_effect=RuntimeError("LLM unavailable"))
         with patch("app.core.job_agent.tools.portrait_builder.get_llm_gateway", return_value=mock_gateway):
             result = await portrait_builder.ainvoke({"job_data": '{"title": "test"}'})
-        assert result["six_dimensions"]["专业技术能力"]["score"] == 3
+        # 2026-10-25 十分制：兜底默认值由 3 改为 5.5
+        assert result["six_dimensions"]["专业技术能力"]["score"] == 5.5
         assert result["summary"] == ""
+        assert result["portrait_meta"]["status"] == "fallback"
 
     @pytest.mark.asyncio
     async def test_is_tool_instance(self):

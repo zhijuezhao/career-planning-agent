@@ -366,14 +366,24 @@ def compute_match_score(
     total_weight = 0.0
 
     all_dims = set(user_dimension_scores.keys()) | set(job_dimension_scores.keys())
-    for dim in all_dims:
-        user_score = user_dimension_scores.get(dim, 0.0)
-        job_score = job_dimension_scores.get(dim, 0.0)
+    skipped: dict[str, str] = {}
+    for dim in sorted(all_dims):
+        raw_user = user_dimension_scores.get(dim)
+        raw_job = job_dimension_scores.get(dim)
         weight = weights.get(dim, 1.0)
+
+        # 任一侧缺这一维 → **跳过该维**（权重在剩余维度上重新归一），不按 0 分算。
+        # 2026-10-25 评审 R4：否则"用户在补充面板声明暂时没有" = "能力为 0" = 重罚。
+        if raw_user is None or raw_job is None:
+            skipped[dim] = "job_missing" if raw_job is None else "user_missing"
+            continue
+
+        user_score = float(raw_user)
+        job_score = float(raw_job)
 
         # Match score: how well user meets job requirement
         if job_score > 0:
-            match_ratio = min(user_score / job_score, 1.0) if job_score > 0 else 0.0
+            match_ratio = min(user_score / job_score, 1.0)
         else:
             match_ratio = 1.0  # No requirement = full match
 
@@ -387,19 +397,31 @@ def compute_match_score(
         weighted_sum += match_ratio * weight
         total_weight += weight
 
-    dimension_score = weighted_sum / total_weight if total_weight > 0 else 0.0
+    dimension_score: float | None = (
+        weighted_sum / total_weight if total_weight > 0 else None
+    )
 
     # Final score: weighted combination
     vector_weight = 0.4
     dimension_weight = 0.6
-    base_score = vector_similarity * vector_weight + dimension_score * dimension_weight
+    if dimension_score is None:
+        # 六维一个可比维度都没有（历史空快照）→ **降级为纯向量**，并在 analysis 说明
+        base_score = vector_similarity
+    else:
+        base_score = vector_similarity * vector_weight + dimension_score * dimension_weight
 
     analysis: dict[str, Any] = {
         "vector_similarity": round(vector_similarity, 4),
-        "dimension_score": round(dimension_score, 4),
+        "dimension_score": (
+            round(dimension_score, 4) if dimension_score is not None else None
+        ),
         "dimension_matches": dimension_matches,
         "weights_used": weights,
+        #: 哪些维度被跳过、为什么（job_missing / user_missing）。
+        "dimension_skipped": skipped,
     }
+    if dimension_score is None:
+        analysis["dimension_note"] = "六维无可比维度，本轮降级为纯向量相似度"
 
     # ── B5（2026-10-03）：显式技能命中率 ────────────────────────────────────────
     # 用户要求「要 key_skills 参与人岗匹配」且「方案 A+B」：
@@ -430,8 +452,48 @@ def compute_match_score(
 
 
 def _candidate_scores(snapshot: ProfileSnapshot) -> dict[str, float]:
-    """候选方六维分数：读快照冻结 JSON（不再查 DimensionScore candidate 行）"""
-    return dict(snapshot.six_dim_scores_json or {})
+    """候选方六维分数：读快照冻结 JSON（**只保留有分的维度**）。
+
+    ⚠️ 2026-10-25 十分制：缺证据的维度在库里是"没有这个键"（或 None），
+    **不能当 0 分** —— 0 分会被 `compute_match_score` 算成 `min(0/job, 1)=0`，
+    等于把"简历里没有证据"判成"能力为零"（评审 R4 的核心问题）。
+    """
+    raw = dict(getattr(snapshot, "six_dim_scores_json", None) or {})
+    return {
+        str(name): float(value)
+        for name, value in raw.items()
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+    }
+
+
+class ScaleMismatchError(RuntimeError):
+    """两侧画像量程不一致（严格模式）→ 拒绝匹配并提示重建画像。
+
+    为什么必须拦（评审 R2）：旧 1–5 画像迁移后是 1.5–9.5，新画像是 1–10，
+    混算时 `min(user/job, 1.0)` 会把新旧差异当成能力差异，结论不可比。
+    """
+
+    def __init__(self, user_version: str | None, job_version: str | None):
+        self.user_version = user_version
+        self.job_version = job_version
+        super().__init__(
+            f"画像量程不一致：学生快照 rubric_version={user_version!r}、"
+            f"岗位画像 rubric_version={job_version!r}；请重建画像后再匹配"
+        )
+
+
+def _snapshot_rubric_version(snapshot: ProfileSnapshot) -> str | None:
+    version = getattr(snapshot, "rubric_version", None)
+    return str(version) if version else None
+
+
+def _job_rubric_version(job_profile) -> str | None:
+    meta = getattr(job_profile, "portrait_meta", None)
+    if isinstance(meta, dict):
+        version = meta.get("rubric_version")
+        if isinstance(version, str) and version.strip():
+            return version.strip()
+    return None
 
 
 def _candidate_skills(snapshot: ProfileSnapshot) -> list[str]:
@@ -456,32 +518,122 @@ async def _match_snapshot(
     return results
 
 
-async def _match_snapshot_detailed(
-    snapshot: ProfileSnapshot,
-    top_k: int,
-    max_distance: float | None,
-    session,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """打分主流程，返回 `(成功结果, 单岗位失败列表)`。
+# ── 匹配兜底（2026-10-24）──────────────────────────────────────────────────
+#
+# 为什么需要：主路径（向量召回 → 六维/技能打分）有四个会**静默返回 0 结果**的口子：
+#   ①快照 embedding 是全零/空（生成时 embedding 服务失败）；②岗位向量表为空
+#     （历史 bug：导入链路从不写岗位向量）；③`max_distance` 阈值比实际距离分布更严
+#     （换 embedding provider 后距离整体上移就会全被过滤）；④打分全失败。
+# 学生端看到"0 个匹配"却不知道为什么，也没法自救。
+#
+# 兜底分三级，**严格按顺序降级**，并把"用了哪一级"写进 `analysis.fallback`：
+#   1. `relaxed_distance`：向量可用但被阈值卡光 → 同一条向量路、不设距离上限再取一次；
+#   2. `rule_only`：向量不可用/仍空 → 只用**有六维画像或核心技能**的岗位算六维+技能分
+#      （向量项记 0，分数上限因此更低，`analysis` 里写明）；
+#   3. `catalog`：连有画像的岗位都没有 → 返回**最新入库**的岗位，明确标注"无匹配依据"。
+#
+# 三级都拿不到（岗位库为空）才返回空 —— 那本来也没什么可给的。
 
-    B2-3 起**单个岗位打分失败不再拖垮整轮**：原先循环里任何异常都会冒泡到
-    `match_user_to_jobs` 的兜底 try → 整轮返回 `[]`（学生端看到"0 个匹配"却不知为何）。
-    现在失败岗位单独收集，落库时记成 `status='failed'` 供管理端排查。
+#: 兜底层级标识（写进 `analysis.fallback` 与接口响应）
+FALLBACK_RELAXED_DISTANCE = "relaxed_distance"
+FALLBACK_RULE_ONLY = "rule_only"
+FALLBACK_CATALOG = "catalog"
+
+#: 兜底时写入的"没有向量距离"哨兵值。`MatchResultItem.distance` 是必填 float，
+#: 用它表示"这条结果不是向量召回的"，避免让前端/历史数据看到 null。
+NO_VECTOR_DISTANCE = 1.0
+
+#: `rule_only` 兜底最多扫多少个岗位（逐个查画像会 N+1，必须封顶）
+RULE_ONLY_SCAN_LIMIT = 200
+
+#: 判定"向量可用"所需的最小不同取值个数（2026-10-24）。
+#: 真实 embedding 实测 distinct≈960；**常数占位向量**（全零 / 全 0.01）distinct=1。
+#: 这里取 2 而不是更高的门槛：只拦"常数向量"这一种确定无意义的情况，
+#: 避免把测试里的一热向量（distinct=2）之类误判成退化。
+MIN_DISTINCT_VECTOR_VALUES = 2
+
+_FALLBACK_NOTES: dict[str, str] = {
+    FALLBACK_RELAXED_DISTANCE: "向量召回结果全部超出距离阈值，已放宽阈值重新匹配",
+    FALLBACK_RULE_ONLY: (
+        "画像向量不可用（或岗位向量缺失），本结果只按六维画像与核心技能计算，"
+        "不含向量相似度，因此分数上限更低"
+    ),
+    FALLBACK_CATALOG: (
+        "当前没有可用于匹配的岗位画像，以下是库中最新入库的岗位，仅供参考，不代表匹配结论"
+    ),
+}
+
+
+def _has_usable_vector(snapshot: ProfileSnapshot) -> bool:
+    """快照向量是否可用于召回。
+
+    ⚠️ 不能用 `not vector`：pgvector 从库里读出来的是 **numpy 数组**，
+    对多元素数组做真值判断会抛 `ValueError: truth value ... ambiguous`
+    （2026-10-09 CI 实测）。显式判 None / 长度 / 是否全零。
+
+    2026-10-24 补充（真实事故）：**常数占位向量**（如 `[0.01] * 1024`）不是全零，
+    旧判定会放行 —— 于是拿它去搜，与所有岗位的距离都 ≈1.0，主路径必然 0 命中，
+    兜底再把噪声当结果返回。真正的 embedding 一定有几百个不同取值（实测 distinct≈960），
+    所以用"不同取值个数"做退化判定是安全且便宜的。
     """
-    # Step 1: Vector search against job embeddings (R-5.3: pass through top_k)
-    hits = await search_jobs_by_vector(
-        list(snapshot.embedding), top_k=top_k, max_distance=max_distance, session=session
-    )
-    if not hits:
-        return [], []
+    vector = snapshot.embedding
+    if vector is None or len(vector) == 0:
+        return False
+    values = [float(v) for v in vector]
+    if all(v == 0.0 for v in values):
+        return False
+    # 常数/近似常数（占位向量）→ 无检索意义
+    return len(set(values)) >= MIN_DISTINCT_VECTOR_VALUES
 
-    # Step 2: User dimension scores come from the snapshot's frozen JSON
+
+def _dedupe_same_title(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """同一岗位（同名不同等级）只留**分数最高**的一条。
+
+    为什么需要（2026-10-26 用户反馈「推荐岗位画像不能重复」）：
+    `job_profiles` 是 **(岗位名, 等级)** 一行（Java/初级、Java/中级、Java/高级），
+    匹配时同一个岗位会出现 2–3 次，学生端看到的就是"推荐重复"。
+    调用方已按分数降序排好，所以"第一次出现"的就是最高分那条；
+    其它等级的分数仍然在各自行里（管理端能查到），只是不在推荐列表里重复出现。
+    """
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for item in items:
+        title = item.pop("_title", None)
+        key = str(title).strip().lower() if title else f"#{item.get('job_profile_id')}"
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+def _mark_fallback(
+    results: list[dict[str, Any]], fallback: str
+) -> list[dict[str, Any]]:
+    """给兜底结果盖章：`analysis.fallback` + 一句人话说明（前端/管理端据此提示）。"""
+    note = _FALLBACK_NOTES.get(fallback, "")
+    for item in results:
+        analysis = item.setdefault("analysis", {})
+        analysis["fallback"] = fallback
+        analysis["fallback_note"] = note
+    return results
+
+
+async def _score_hits(
+    snapshot: ProfileSnapshot,
+    hits: list[dict[str, Any]],
+    session,
+    top_k: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """对召回结果逐个打分（主路径与 `relaxed_distance` 兜底共用）。
+
+    单岗位失败不影响整轮（B2-3）：失败行单独收集，落库记 `status='failed'`。
+    """
     user_dims = _candidate_scores(snapshot)
     # B5：学生侧技能也读同一份冻结快照（`five_layers_json.hard_skills.tags`）
     user_skills = _candidate_skills(snapshot)
     skill_weight = float(get_settings().matching_skill_weight or 0.0)
 
-    # Step 3: Score each hit
     results: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
     for hit in hits:
@@ -501,6 +653,21 @@ async def _match_snapshot_detailed(
             job_profile = (
                 await session.execute(select(JobProfile).where(JobProfile.id == job_profile_id))
             ).scalar_one_or_none()
+
+            # 量程一致性（2026-10-25 十分制，评审 R2）：两侧 rubric_version 必须相同，
+            # 否则 1.5–9.5 的旧画像会和 1–10 的新画像混算，结论不可比。
+            #
+            # 判定口径：**只在岗位侧声明了版本时才比**。
+            # - 岗位没画像（requirement_intensity 为空）→ 该维本来就会跳过，不存在混算；
+            # - 岗位有画像但**没有版本标记**（历史/外部写入）→ 无法比较，
+            #   只记 `scale_version_unknown` 让它可见，不拦整轮
+            #   （否则一个缺元数据的岗位就能让所有用户匹配不了）。
+            job_version = _job_rubric_version(job_profile)
+            user_version = _snapshot_rubric_version(snapshot)
+            scale_mismatch = job_version is not None and job_version != user_version
+            if scale_mismatch and get_settings().matching_strict_scale:
+                raise ScaleMismatchError(user_version, job_version)
+
             job_industry = (job_profile.industry if job_profile else None) or "技术研发岗"
             weights = await get_dimension_weights(job_industry, session=session)
             if not weights:
@@ -522,6 +689,9 @@ async def _match_snapshot_detailed(
                 skill_overlap=skill_overlap,
                 skill_weight=skill_weight,
             )
+        except ScaleMismatchError:
+            # 严格模式下这是**整轮拒绝**，不是"单岗位失败"，必须冒泡到调用方给出人话提示
+            raise
         except Exception as exc:  # noqa: BLE001 - 行级容错，失败岗位单独报告
             logger.warning(
                 "单岗位打分失败 | job_profile_id={} | error={}", job_profile_id, exc
@@ -531,17 +701,59 @@ async def _match_snapshot_detailed(
             )
             continue
 
+        if scale_mismatch:
+            # 非严格模式：不拦，但必须让结论可识别（否则新旧混算的分数会被当真）
+            analysis["scale_mismatch"] = True
+        elif (
+            job_profile is not None
+            and job_profile.requirement_intensity
+            and job_version is None
+        ):
+            # 有画像但没版本 → 无法比较，如实标注（不假装一致）
+            analysis["scale_version_unknown"] = True
+
         results.append({
             "job_profile_id": job_profile_id,
             "match_score": score,
             "distance": distance,
             "analysis": analysis,
+            # 去重用的临时键（同名不同等级只留最高分那条），返回前会被 pop 掉
+            "_title": job_profile.title if job_profile is not None else None,
         })
 
     # Sort by score descending
     results.sort(key=lambda x: x["match_score"], reverse=True)
+    results = _dedupe_same_title(results)
 
     return results[:top_k], failures
+
+
+async def _match_snapshot_detailed(
+    snapshot: ProfileSnapshot,
+    top_k: int,
+    max_distance: float | None,
+    session,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """打分主流程，返回 `(成功结果, 单岗位失败列表)`。
+
+    B2-3 起**单个岗位打分失败不再拖垮整轮**：原先循环里任何异常都会冒泡到
+    `match_user_to_jobs` 的兜底 try → 整轮返回 `[]`（学生端看到"0 个匹配"却不知为何）。
+    现在失败岗位单独收集，落库时记成 `status='failed'` 供管理端排查。
+    """
+    if not _has_usable_vector(snapshot):
+        # R-5.6: 全零向量（embedding 降级）视为无命中；
+        # null/零向量在已填充的 embedding 表上会排出 NaN，不如直接不查。
+        # 兜底由 `match_user_to_jobs_with_fallback` 负责（`rule_only` / `catalog`）。
+        return [], []
+
+    # Step 1: Vector search against job embeddings (R-5.3: pass through top_k)
+    hits = await search_jobs_by_vector(
+        list(snapshot.embedding), top_k=top_k, max_distance=max_distance, session=session
+    )
+    if not hits:
+        return [], []
+
+    return await _score_hits(snapshot, hits, session, top_k)
 
 
 async def match_user_to_jobs(
@@ -615,3 +827,186 @@ async def match_user_to_jobs_detailed(
     except Exception as exc:  # noqa: BLE001 - 整轮失败仍然兜底为「无结果」
         logger.warning("Match pipeline failed | user_id={} | error={}", user_id, exc)
         return [], []
+
+
+# ── 兜底实现 ──────────────────────────────────────────────────────────────
+
+
+async def _relaxed_distance_results(
+    snapshot: ProfileSnapshot, top_k: int, session
+) -> list[dict[str, Any]]:
+    """**兜底 1**：向量可用但结果全被距离阈值卡掉 → 去掉阈值重取一次。
+
+    只放宽距离，**不改打分公式**（同一套 `compute_match_score`），
+    所以分数与主路径可比 —— 只是召回集更宽。
+    """
+    hits = await search_jobs_by_vector(
+        list(snapshot.embedding), top_k=top_k, max_distance=None, session=session
+    )
+    if not hits:
+        return []
+    results, _failures = await _score_hits(snapshot, hits, session, top_k)
+    return results
+
+
+async def _rule_only_results(
+    snapshot: ProfileSnapshot, top_k: int, session
+) -> list[dict[str, Any]]:
+    """**兜底 2**：完全不用向量，只按六维画像 + 核心技能算分。
+
+    只考虑**真有依据**的岗位（有六维画像或核心技能）；连画像都没有的岗位留给兜底 3，
+    避免这里用"没要求=满分"的退化逻辑把它们排到前面（那才是真正的误导）。
+
+    分数口径：向量项按"最不相似"（distance=1.0 → similarity=0）参与同一个公式，
+    所以分数上限是 0.6（+技能项），`analysis.fallback_note` 里已写明。
+    """
+    user_dims = _candidate_scores(snapshot)
+    user_skills = _candidate_skills(snapshot)
+    if not user_dims and not user_skills:
+        return []
+
+    skill_weight = float(get_settings().matching_skill_weight or 0.0)
+    jobs = (
+        await session.execute(
+            select(JobProfile).order_by(JobProfile.id.asc()).limit(RULE_ONLY_SCAN_LIMIT)
+        )
+    ).scalars().all()
+
+    results: list[dict[str, Any]] = []
+    for job in jobs:
+        job_dims = await job_dimension_scores(session, job.id)
+        job_skills = extract_key_skills(job)
+        if not job_dims and not job_skills:
+            continue  # 没画像也没技能 → 这一层说不出任何话，交给 catalog 兜底
+
+        weights = await get_dimension_weights(job.industry or "技术研发岗", session=session)
+        if not weights:
+            weights = {dim: 1.0 for dim in user_dims}
+
+        skill_overlap = (
+            match_skill_overlap(user_skills, job_skills)
+            if (job_skills or user_skills)
+            else None
+        )
+        score, analysis = compute_match_score(
+            NO_VECTOR_DISTANCE,
+            user_dims,
+            job_dims,
+            weights,
+            skill_overlap=skill_overlap,
+            skill_weight=skill_weight,
+        )
+        results.append({
+            "job_profile_id": job.id,
+            "match_score": score,
+            "distance": NO_VECTOR_DISTANCE,
+            "analysis": analysis,
+            "_title": job.title,
+        })
+
+    results.sort(key=lambda item: item["match_score"], reverse=True)
+    return _dedupe_same_title(results)[:top_k]
+
+
+async def _catalog_results(top_k: int, session) -> list[dict[str, Any]]:
+    """**兜底 3**：连有画像的岗位都没有 → 返回最新入库的岗位，**明确标注无依据**。"""
+    jobs = (
+        await session.execute(select(JobProfile).order_by(JobProfile.id.desc()).limit(top_k))
+    ).scalars().all()
+    # 2026-10-26：同名不同等级只留最新一条（用户反馈"推荐岗位不能重复"）
+    seen: set[str] = set()
+    picked = []
+    for job in jobs:
+        key = str(job.title or "").strip().lower() or f"#{job.id}"
+        if key in seen:
+            continue
+        seen.add(key)
+        picked.append(job)
+    return [
+        {
+            "job_profile_id": job.id,
+            "match_score": 0.0,
+            "distance": NO_VECTOR_DISTANCE,
+            "analysis": {
+                "vector_similarity": 0.0,
+                "dimension_score": 0.0,
+                "dimension_matches": {},
+                "weights_used": {},
+            },
+        }
+        for job in picked
+    ]
+
+
+async def match_user_to_jobs_with_fallback(
+    user_id: int,
+    snapshot: ProfileSnapshot,
+    top_k: int = 10,
+    max_distance: float = 0.5,
+    session=None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
+    """主路径 + **三级兜底**，返回 `(结果, 单岗位失败, 用了哪级兜底)`。
+
+    兜底层级见模块注释（`FALLBACK_RELAXED_DISTANCE` / `FALLBACK_RULE_ONLY` /
+    `FALLBACK_CATALOG`）。主路径正常命中时返回的第三项是 ``None``。
+
+    ⚠️ 只 **`run_matching`** 走这个入口（要落明细的那条链）；`match_user_to_jobs`
+    / `match_user_to_jobs_detailed` 的旧行为**保持不变**（单测直接打它们）。
+    """
+    results, failures = await match_user_to_jobs_detailed(
+        user_id=user_id,
+        snapshot=snapshot,
+        top_k=top_k,
+        max_distance=max_distance,
+        session=session,
+    )
+    if results:
+        return results, failures, None
+
+    own_session = session is None
+    if own_session:
+        session = async_session_factory()
+
+    try:
+        if own_session:
+            async with session:
+                return await _run_fallbacks(snapshot, top_k, failures, session)
+        return await _run_fallbacks(snapshot, top_k, failures, session)
+    except Exception as exc:  # noqa: BLE001 - 兜底本身失败也不能让接口 500
+        logger.warning("匹配兜底失败 | user_id={} | error={}", user_id, exc)
+        return [], failures, None
+    finally:
+        if own_session:
+            pass  # async with 已负责关闭
+
+
+async def _run_fallbacks(
+    snapshot: ProfileSnapshot,
+    top_k: int,
+    failures: list[dict[str, Any]],
+    session,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
+    """按 1 → 2 → 3 顺序降级，命中即返回。"""
+    if _has_usable_vector(snapshot):
+        relaxed = await _relaxed_distance_results(snapshot, top_k, session)
+        if relaxed:
+            logger.info(
+                "匹配兜底生效 | level={} | results={}", FALLBACK_RELAXED_DISTANCE, len(relaxed)
+            )
+            return _mark_fallback(relaxed, FALLBACK_RELAXED_DISTANCE), failures, (
+                FALLBACK_RELAXED_DISTANCE
+            )
+
+    rule_only = await _rule_only_results(snapshot, top_k, session)
+    if rule_only:
+        logger.info(
+            "匹配兜底生效 | level={} | results={}", FALLBACK_RULE_ONLY, len(rule_only)
+        )
+        return _mark_fallback(rule_only, FALLBACK_RULE_ONLY), failures, FALLBACK_RULE_ONLY
+
+    catalog = await _catalog_results(top_k, session)
+    if catalog:
+        logger.info("匹配兜底生效 | level={} | results={}", FALLBACK_CATALOG, len(catalog))
+        return _mark_fallback(catalog, FALLBACK_CATALOG), failures, FALLBACK_CATALOG
+
+    return [], failures, None

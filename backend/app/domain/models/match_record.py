@@ -40,6 +40,9 @@ class JobMatchRecord(Base):
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     matched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     analysis: Mapped[dict | None] = mapped_column(JSONB)
+    #: 本次匹配用的评分量表版本（2026-10-25 十分制）。历史行为 NULL = 旧 1–5 口径，
+    #: 只加标注、**不改写**历史结论（评审 R5）。
+    rubric_version: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
 
 __all__ = ["JobMatchRecord"]

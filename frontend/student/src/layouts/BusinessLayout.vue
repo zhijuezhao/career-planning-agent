@@ -1,20 +1,20 @@
 <script setup lang="ts">
 /**
- * 业务区外壳（layout-c 图标侧栏复刻，token 化 + 克制式）
- * - 侧栏 64px（--sidebar-width）：顶部品牌块 + 5 个图标导航（悬停出中文 tooltip）+ 底部用户区
- * - 主区：内容路由出口 + page-slide 转场
- * - 报告项带数字徽标（journey.reportVersions）→ 需在本层拉一次状态刷新
+ * 业务区外壳：236px 文字侧栏 + 58px 面包屑顶栏 + 内容出口
+ * 侧栏导航对应 demo 的 rail；报告项带版本徽标（journey.reportVersions）。
+ * 个人中心（/me）第 6 项；「我的简历」（/resume，画像档案）第 5 项。
  */
-import { onMounted } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { useJourneyStore } from '@/stores/journey'
 import {
   DataBoard,
-  Document,
   Briefcase,
   Notebook,
   ChatDotRound,
+  Document,
+  User,
 } from '@element-plus/icons-vue'
 
 interface NavItem {
@@ -24,11 +24,12 @@ interface NavItem {
 }
 
 const NAV: NavItem[] = [
-  { path: '/', label: '总览', icon: DataBoard },
-  { path: '/resume', label: '我的简历', icon: Document },
+  { path: '/', label: '业务大厅', icon: DataBoard },
   { path: '/jobs', label: '岗位库', icon: Briefcase },
   { path: '/career', label: '职业报告', icon: Notebook },
   { path: '/chat', label: 'AI 对话', icon: ChatDotRound },
+  { path: '/resume', label: '我的简历', icon: Document },
+  { path: '/me', label: '个人中心', icon: User },
 ]
 
 const route = useRoute()
@@ -36,19 +37,31 @@ const router = useRouter()
 const userStore = useUserStore()
 const journey = useJourneyStore()
 
-/** 总览精确匹配，其余按前缀匹配（避免 '/' 命中所有路径） */
 function isActive(p: string): boolean {
   return p === '/' ? route.path === '/' : route.path.startsWith(p)
 }
 
-/** 回到引导区（供用户重新走一遍引导） */
+const crumb = computed(() => (route.meta.title as string | undefined) ?? '业务大厅')
+const userName = computed(() => userStore.userInfo?.username || '')
+const userInitial = computed(() => (userName.value || '我').slice(0, 1).toUpperCase())
+
 function goToGuide(): void {
   journey.setGuideStep('resume')
-  router.push('/guide/resume')
+  void router.push('/guide/resume')
+}
+
+/** 品牌 logo：回到欢迎页重选方向（带 reenter，绕过已看过欢迎页的归位守卫） */
+function goWelcome(): void {
+  void router.push({ path: '/welcome', query: { reenter: '1' } })
+}
+
+function handleLogout(): void {
+  userStore.logout()
+  journey.clearCache()
+  void router.push('/login')
 }
 
 onMounted(async () => {
-  // 徽标依赖 reportVersions：本层主动拉一次（守卫只在 /welcome 与 guest 路由归位时会拉）
   try {
     await journey.fetchStatus()
   } catch {
@@ -59,59 +72,87 @@ onMounted(async () => {
 
 <template>
   <div class="business-shell">
-    <aside class="b-sidebar">
+    <aside class="rail">
       <div
-        class="b-brand hover-lift"
+        class="rail-brand"
         role="button"
         tabindex="0"
-        title="回到引导"
-        @click="goToGuide"
-        @keydown.enter="goToGuide"
+        title="返回欢迎页"
+        @click="goWelcome"
+        @keydown.enter="goWelcome"
       >
-        C
+        <span class="rail-mark">C</span>
+        <b>CareerAgent</b>
       </div>
 
-      <nav class="b-nav" aria-label="业务区导航">
+      <nav class="rail-nav" aria-label="业务区导航">
         <router-link
           v-for="n in NAV"
           :key="n.path"
           :to="n.path"
-          class="b-nav-item"
+          class="rail-item"
           :class="{ active: isActive(n.path) }"
         >
-          <el-icon :size="18"><component :is="n.icon" /></el-icon>
-          <span class="b-tip">{{ n.label }}</span>
+          <el-icon class="rail-ico" :size="16"><component :is="n.icon" /></el-icon>
+          <em>{{ n.label }}</em>
           <span
             v-if="n.path === '/career' && journey.reportVersions > 0"
-            class="b-badge"
+            class="rail-badge"
           >{{ journey.reportVersions }}</span>
         </router-link>
       </nav>
 
-      <div class="b-sidebar-footer">
+      <div class="rail-promo">
+        <b>画像有更新？</b>
+        <span>重新走一遍引导会生成新的快照与报告版本。</span>
+        <button type="button" @click="goToGuide">去重新引导</button>
+      </div>
+
+      <div class="rail-foot">
         <el-dropdown trigger="click" placement="right-end">
-          <span class="b-user" :title="userStore.userInfo?.username || '我'">
-            {{ (userStore.userInfo?.username || '我').slice(0, 1).toUpperCase() }}
+          <span class="rail-user">
+            <span class="rail-av">{{ userInitial }}</span>
+            <span class="rail-user-text">
+              <b>{{ userName || '未登录' }}</b>
+              <span>{{ journey.reportVersions > 0 ? `${journey.reportVersions} 版报告` : '尚未生成报告' }}</span>
+            </span>
           </span>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item disabled>
-                {{ userStore.userInfo?.username || '未登录' }}
-              </el-dropdown-item>
-              <el-dropdown-item @click="userStore.logout()">退出登录</el-dropdown-item>
+              <el-dropdown-item disabled>{{ userName || '未登录' }}</el-dropdown-item>
+              <el-dropdown-item @click="handleLogout">退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
       </div>
     </aside>
 
-    <main class="b-main">
-      <router-view v-slot="{ Component, route: child }">
-        <Transition name="page-slide" mode="out-in">
-          <component :is="Component" :key="child.path" />
-        </Transition>
-      </router-view>
-    </main>
+    <div class="stage">
+      <header class="topbar">
+        <div class="crumb">
+          <b>业务大厅</b>
+          <span class="sep" aria-hidden="true">/</span>
+          <b>{{ crumb }}</b>
+        </div>
+        <div class="topbar-right">
+          <span v-if="journey.snapshotId" class="pill">
+            <i aria-hidden="true" />画像快照 #{{ journey.snapshotId }}
+          </span>
+          <button type="button" class="ghost-btn" @click="goToGuide">重新引导</button>
+        </div>
+      </header>
+
+      <main class="main">
+        <router-view v-slot="{ Component, route: child }">
+          <Transition name="page-slide" mode="out-in">
+            <!-- 只保活对话页：切走后 SSE 继续，回来时消息/输入不丢（B27） -->
+            <KeepAlive include="ChatView">
+              <component :is="Component" :key="child.path" />
+            </KeepAlive>
+          </Transition>
+        </router-view>
+      </main>
+    </div>
   </div>
 </template>
 
@@ -119,143 +160,297 @@ onMounted(async () => {
 .business-shell {
   display: flex;
   min-height: 100vh;
-  background: var(--c-bg);
 }
 
-/* ── 图标侧栏（layout-c：64px，白底，右侧 1px 分隔） ── */
-.b-sidebar {
+/* 侧栏 */
+.rail {
+  position: sticky;
+  top: 0;
   flex: none;
-  width: var(--sidebar-width);
+  width: var(--rail, 236px);
+  height: 100vh;
+  padding: 20px 14px 16px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: var(--space-4);
-  padding: var(--space-3) 0;
-  background: var(--c-surface);
-  border-right: 1px solid var(--c-bg-mute);
+  border-right: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(18px);
 }
-.b-brand {
-  flex: none;
-  width: 40px;
-  height: 40px;
+.rail-brand {
   display: flex;
   align-items: center;
+  gap: 9px;
+  padding: 2px 8px 20px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ink);
+  cursor: pointer;
+}
+.rail-mark {
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  border-radius: var(--radius-md);
-  background: var(--c-brand-gradient);
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
   color: #fff;
-  font-family: var(--font-display);
-  font-size: 18px;
+  font-size: 12px;
   font-weight: 700;
-  cursor: pointer;
-  user-select: none;
+  background: linear-gradient(135deg, var(--acc), var(--acc-fill));
+  box-shadow: 0 6px 16px -6px var(--acc);
 }
-.b-brand:focus-visible {
-  outline: 2px solid var(--c-brand);
-  outline-offset: 2px;
-}
-
-.b-nav {
-  flex: 1;
-  width: 100%;
+.rail-nav {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: var(--space-1);
+  gap: 3px;
 }
-.b-nav-item {
+.rail-item {
   position: relative;
-  width: 48px;
-  height: 48px;
   display: flex;
   align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-md);
-  color: var(--c-text-3);
+  gap: 10px;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  font-size: 12.5px;
+  color: var(--ink-2);
   text-decoration: none;
-  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
+  transition: background 0.18s, color 0.18s;
 }
-.b-nav-item:hover {
-  background: var(--c-bg-soft);
-  color: var(--c-text-1);
+.rail-item em {
+  font-style: normal;
 }
-.b-nav-item.active {
-  background: var(--c-brand-lighter);
-  color: var(--c-brand);
+.rail-item:hover {
+  background: var(--line-2);
+  color: var(--ink);
 }
-
-/* 悬停 tooltip（layout-c 的 .nav-tooltip） */
-.b-tip {
-  position: absolute;
-  left: 56px;
-  top: 50%;
-  transform: translateY(-50%);
-  padding: var(--space-1) var(--space-3);
-  border-radius: var(--radius-sm);
-  background: var(--c-text-1);
-  color: #fff;
-  font-size: var(--text-xs);
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--duration-fast) ease;
-  z-index: 10;
-}
-.b-nav-item:hover .b-tip {
-  opacity: 1;
-}
-
-/* 报告版本徽标 */
-.b-badge {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-full);
-  background: var(--c-danger);
-  color: #fff;
-  font-size: 10px;
+.rail-item.active {
+  background: var(--surface);
+  color: var(--ink);
   font-weight: 600;
-  line-height: 1;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06), 0 4px 12px -8px rgba(16, 24, 40, 0.3);
 }
-
-.b-sidebar-footer {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 0 var(--space-2);
+.rail-item.active::before {
+  content: '';
+  position: absolute;
+  left: -14px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--acc);
 }
-.b-user {
-  width: 32px;
-  height: 32px;
-  display: flex;
+.rail-ico {
+  color: var(--ink-3);
+}
+.rail-item.active .rail-ico {
+  color: var(--acc);
+}
+.rail-badge {
+  margin-left: auto;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 5px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-full);
-  background: var(--c-brand-gradient);
+  background: var(--acc);
   color: #fff;
-  font-size: var(--text-sm);
+  font-size: 9.5px;
+  font-weight: 650;
+}
+
+.rail-promo {
+  margin-top: 18px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+.rail-promo b {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+.rail-promo span {
+  display: block;
+  margin-top: 5px;
+  font-size: 10.5px;
+  line-height: 1.7;
+  color: var(--ink-3);
+}
+.rail-promo button {
+  margin-top: 10px;
+  width: 100%;
+  height: 28px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: var(--acc-soft);
+  color: var(--acc);
+  font-family: inherit;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
-  user-select: none;
 }
 
-/* ── 主区 ── */
-.b-main {
+.rail-foot {
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.rail-user {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+}
+.rail-av {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--acc), var(--acc-fill));
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 650;
+}
+.rail-user-text {
+  min-width: 0;
+}
+.rail-user-text b {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rail-user-text span {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+/* 主区 */
+.stage {
   flex: 1;
   min-width: 0;
-  padding: var(--space-6);
+  display: flex;
+  flex-direction: column;
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: var(--topbar-h, 58px);
+  padding: 0 26px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(16px);
+}
+.crumb {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.crumb b {
+  font-weight: 600;
+  color: var(--ink);
+}
+.crumb .sep {
+  color: var(--line);
+}
+.topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.pill i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.ghost-btn {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.ghost-btn:hover {
+  color: var(--acc);
+  border-color: rgba(37, 99, 235, 0.4);
+}
+.main {
+  flex: 1;
+  padding: 26px 26px 60px;
 }
 
-@media (max-width: 768px) {
-  .b-main {
-    padding: var(--space-4);
+@media (max-width: 1080px) {
+  .rail {
+    width: 76px;
+    padding: 20px 8px 16px;
+    align-items: center;
+  }
+  .rail-brand {
+    padding: 2px 0 18px;
+  }
+  .rail-brand b,
+  .rail-item em,
+  .rail-promo,
+  .rail-user-text {
+    display: none;
+  }
+  .rail-item {
+    justify-content: center;
+    padding: 0;
+    width: 40px;
+  }
+  .rail-item.active::before {
+    left: -8px;
+  }
+  .rail-badge {
+    position: absolute;
+    top: 3px;
+    right: 2px;
+    margin: 0;
+  }
+  .rail-foot {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+  }
+  .main {
+    padding: 20px 16px 40px;
   }
 }
 </style>

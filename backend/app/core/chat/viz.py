@@ -77,8 +77,8 @@ def bar_option(categories: list[str], values: list[int], *, series_name: str = "
     }
 
 
-#: 雷达图默认量程（六维都是 1–5 分）
-RADAR_MAX = 5
+#: 雷达图默认量程（六维都是 1–10 分，2026-10-25 十分制）
+RADAR_MAX = 10
 
 #: 多序列配色（与 bar_option 的主色同一族，前端不再自己配色）
 RADAR_COLORS: tuple[str, ...] = ("#409eff", "#67c23a", "#e6a23c", "#f56c6c", "#909399")

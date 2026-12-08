@@ -272,7 +272,9 @@ class TestStudentRunPersistsRecords:
             return canned
 
         monkeypatch.setattr(
-            "app.domain.services.matching_service.match_user_to_jobs_detailed", _fake_match
+            # 2026-10-24：`run_matching` 改为先调 `match_user_to_jobs_with_fallback`，
+            # 它再去调 `match_user_to_jobs_detailed`（模块内全局查找）→ 补丁点下移到 job_matcher。
+            "app.core.matching.job_matcher.match_user_to_jobs_detailed", _fake_match
         )
 
         # 用快照属主的身份签发 token（require_auth 只读 payload["sub"] 并校验用户存在/启用）

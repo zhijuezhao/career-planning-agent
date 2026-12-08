@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1._params import IDPath
 from app.api.v1.auth import require_auth
 from app.domain.models.profile_snapshot import ProfileSnapshot
 from app.domain.models.report_record import ReportRecord
@@ -18,13 +19,14 @@ from app.domain.services.report_service import (
 )
 from app.infrastructure.database import get_db
 from app.schemas.reports import ReportGenerateRequest, ReportRecordResponse, ReportRecordSummary
+from app.utils.advisory_lock import release_report_lock, try_acquire_report_lock
 
 router = APIRouter()
 
 DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
-async def _get_owned_record(rid: int, user_id: int, db: AsyncSession) -> ReportRecord:
+async def _get_owned_record(rid: IDPath, user_id: int, db: AsyncSession) -> ReportRecord:
     """取用户自己的报告记录；不存在/不属于该用户 → 404。"""
     rec = (
         await db.execute(
@@ -63,12 +65,24 @@ async def generate_report(
             detail="matching_results 必须恰为 3 项 {job_profile_id, match_score}",
         )
 
-    rec = await create_report_record(
-        user.id,
-        snap,
-        [m.model_dump() for m in body.matching_results],
-        db,
-    )
+    # F3（S12）：一次生成约 100 秒，双击/重放会重复烧 LLM。
+    # 用 advisory lock 让「同一用户 + 同一快照」同时只跑一个生成；被占用返回 409。
+    lock = await try_acquire_report_lock(user.id, snap.id)
+    if lock is None:
+        raise HTTPException(
+            status_code=409,
+            detail="该快照的报告正在生成中，请稍候再试",
+            headers={"Retry-After": "10"},
+        )
+    try:
+        rec = await create_report_record(
+            user.id,
+            snap,
+            [m.model_dump() for m in body.matching_results],
+            db,
+        )
+    finally:
+        await release_report_lock(lock, user.id, snap.id)
     return ReportRecordResponse(
         id=rec.id,
         user_id=rec.user_id,
@@ -113,7 +127,7 @@ async def list_records(
 
 @router.get("/records/{rid}", response_model=ReportRecordResponse)
 async def record_detail(
-    rid: int,
+    rid: IDPath,
     user: User = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ) -> ReportRecordResponse:
@@ -134,7 +148,7 @@ async def record_detail(
 
 @router.get("/records/{rid}/download")
 async def record_download(
-    rid: int,
+    rid: IDPath,
     user: User = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):

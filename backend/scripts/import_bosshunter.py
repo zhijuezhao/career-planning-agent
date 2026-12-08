@@ -25,7 +25,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 import httpx
 from app.config import get_settings
-from app.core.job_agent.collect.gates import screen
+from app.core.job_agent.collect.gates import is_computer_title, screen
 from app.core.job_agent.collect.salary import parse_salary
 from app.core.job_agent.collect.types import RawJobRow
 from app.domain.models.collect import CollectStaging, IndustryTaxonomy
@@ -162,7 +162,10 @@ async def import_pending(
             if row.source_url in existing_urls:
                 skipped += 1
                 continue
-            ok, code, reason = screen(row, allowed)
+            if not is_computer_title(row.title):
+                ok, code, reason = False, "not_computer_role", f"非计算机岗位: {row.title[:40]}"
+            else:
+                ok, code, reason = screen(row, allowed)
             dedup = hashlib.sha256(f"{row.source_url}|{row.title}".encode()).hexdigest()[:64]
             session.add(
                 CollectStaging(

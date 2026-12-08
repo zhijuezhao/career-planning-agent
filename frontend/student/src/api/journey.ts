@@ -18,5 +18,5 @@ export interface JourneyStatusResponse {
 }
 
 export const journeyApi = {
-  getStatus: () => request.get<any, JourneyStatusResponse>('/journey/status'),
+  getStatus: () => request.get<JourneyStatusResponse, JourneyStatusResponse>('/journey/status', { silent: true }),
 }

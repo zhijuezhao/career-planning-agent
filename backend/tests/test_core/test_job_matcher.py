@@ -124,13 +124,33 @@ class TestComputeMatchScore:
         assert analysis["dimension_matches"]["技术"]["match_ratio"] == 0.6
 
     def test_no_requirement_full_match(self):
+        """岗位该维"无要求"（0 分）→ 对**有分**的候选人是满匹配。
+
+        ⚠️ 2026-10-25 十分制改了"缺维"的语义：候选人**没有**该维证据时不再算 0 分，
+        而是跳过该维（见下一个用例）—— 所以这里必须给用户一个分数。
+        """
+        score, analysis = compute_match_score(
+            vector_score=0.2,
+            user_dimension_scores={"技术": 6.0},
+            job_dimension_scores={"技术": 0.0},
+            weights={"技术": 1.0},
+        )
+        assert analysis["dimension_matches"]["技术"]["match_ratio"] == 1.0
+
+    def test_missing_user_dimension_is_skipped_not_zero(self):
+        """候选人缺这一维 → 跳过并在 analysis 里说明；六维全缺则降级为纯向量。"""
         score, analysis = compute_match_score(
             vector_score=0.2,
             user_dimension_scores={},
             job_dimension_scores={"技术": 0.0},
             weights={"技术": 1.0},
         )
-        assert analysis["dimension_matches"]["技术"]["match_ratio"] == 1.0
+        assert analysis["dimension_matches"] == {}
+        assert analysis["dimension_skipped"] == {"技术": "user_missing"}
+        assert analysis["dimension_score"] is None
+        assert "dimension_note" in analysis
+        # 降级为纯向量相似度：1 - 0.2
+        assert score == pytest.approx(0.8)
 
     def test_empty_weights(self):
         score, analysis = compute_match_score(

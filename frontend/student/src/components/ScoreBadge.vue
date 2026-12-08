@@ -4,6 +4,7 @@
  * 展示匹配分数，根据分数自动变色
  */
 import { computed } from 'vue'
+import { BAND_BG, BAND_TEXT, scoreBand } from '@/utils/scoreBand'
 
 const props = defineProps<{
   score: number  // 0-100
@@ -12,11 +13,9 @@ const props = defineProps<{
 }>()
 
 const scoreStyle = computed(() => {
-  const s = props.score
-  if (s >= 80) return { bg: '#dcfce7', color: '#22c55e' }
-  if (s >= 60) return { bg: '#e0e7ff', color: '#6366f1' }
-  if (s >= 40) return { bg: '#fef3c7', color: '#f59e0b' }
-  return { bg: '#fee2e2', color: '#ef4444' }
+  const ratio = Math.min(1, Math.max(0, props.score / 100))
+  const band = scoreBand(ratio)
+  return { bg: BAND_BG[band], color: BAND_TEXT[band] }
 })
 
 const sizeMap = {

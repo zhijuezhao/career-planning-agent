@@ -61,12 +61,13 @@ class TestL1Misses:
     @pytest.mark.parametrize(
         "message",
         [
-            # 带过滤条件：需要真正的 job_search（P4/C2），规则不该硬解析
+            # 带筛选条件：需要真正的 job_search（P4/C2），规则不该硬解析
             "现在有哪些前端岗位",
-            "有哪些适合我的岗位",
             "北京有哪些算法岗位",
             # 与岗位目录无关
             "你好",
+            # ⚠️ #13（2026-10-22）**契约变更**：「帮我看看我的简历」故意继续走 agent ——
+            # 简历解析是独立子图（core/resume_agent），不是 L1 工作流的职责。
             "帮我看看我的简历",
             "我该怎么准备面试",
             "岗位",
@@ -78,6 +79,57 @@ class TestL1Misses:
         assert decision.workflow is None
         assert not decision.is_workflow
         assert decision.params == {}
+
+
+class TestL1PersonalTasks:
+    """#13（2026-10-22）新增的两类「我的」任务路由。
+
+    ⚠️ **这是一次有意的契约变更**：`有哪些适合我的岗位` 此前被钉在
+    `TestL1Misses`（故意走 agent）；现在答案是可确定查询的既有数据（最近一次匹配榜），
+    改由 0 token 工作流回答。变更点在此显式记录，而不是偷偷改掉断言。
+    """
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "我的画像",
+            "我的能力画像",
+            "我的六维分数",
+            "我的评分怎么样",
+            "看看我的画像",
+        ],
+    )
+    def test_snapshot_questions(self, message: str):
+        decision = route(message)
+        assert decision.layer == "L1"
+        assert decision.workflow == "my_snapshot"
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "有哪些适合我的岗位",
+            "现在有哪些适合我的岗位",
+            "适合我的岗位有哪些",
+            "我的匹配结果",
+            "我的岗位匹配",
+        ],
+    )
+    def test_match_questions(self, message: str):
+        decision = route(message)
+        assert decision.layer == "L1"
+        assert decision.workflow == "my_matches"
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "帮我看看我的简历",  # 简历解析是独立子图，不属于 L1
+            "我的简历匹配吗",  # 含「匹配」但问的是简历，不是既有匹配榜
+            "现在有哪些前端岗位",  # 带筛选条件 → 仍走 agent
+            "岗位",
+        ],
+    )
+    def test_negatives_stay_on_agent(self, message: str):
+        assert route(message).layer == "L3"
 
     @pytest.mark.parametrize("message", ["", "   ", None])
     def test_empty_message_is_l3(self, message):

@@ -1,6 +1,6 @@
 import type { Router } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { getToken, TOKEN_KEY } from '../api/auth'
+import { getToken } from '../api/auth'
 import type { GuideStep } from '../api/journey'
 import { GUIDE_STEP_MAP, GUIDE_STEPS } from '../constants/journey'
 import { useJourneyStore } from '../stores/journey'
@@ -24,7 +24,10 @@ export function registerGuards(router: Router) {
     }
 
     // 2) 已登录访问 /login /register /welcome（招待归位）：两级决策
-    if (token && (guestOnly || to.path === '/welcome')) {
+    //    例外：显式带 `?reenter=1` 的欢迎页访问（品牌 logo / 重新选方向），
+    //    否则「重新选方向」永远被弹回业务区（S13 体验修复）。
+    const reenterWelcome = to.path === '/welcome' && to.query.reenter === '1'
+    if (token && (guestOnly || (to.path === '/welcome' && !reenterWelcome))) {
       await redirectToZone(next, to)
       return
     }
@@ -77,11 +80,10 @@ async function redirectToZone(next: (arg?: unknown) => void, to: { path: string 
     next({ path: route })
   } catch (err: any) {
     if (err?.response?.status === 401) {
-      // token 失效：清空缓存与 token，回登录页
+      // token 失效：清空缓存与 token，回登录页（拦截器已清 token，这里只补本地缓存与回跳）
       const store = useJourneyStore()
       store.clearCache()
-      localStorage.removeItem(TOKEN_KEY)
-      next({ path: '/login' })
+      next({ path: '/login', query: { redirect: to.path } })
       return
     }
     // 服务端不可达：读本地缓存（fetchStatus 已自动读），回欢迎页兜底

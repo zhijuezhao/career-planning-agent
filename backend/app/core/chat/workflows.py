@@ -23,20 +23,34 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.chat.viz import bar_option, echarts_viz, table_viz
+from app.core.chat.sources import aggregate_source, job_source, snapshot_source
+from app.core.chat.viz import bar_option, echarts_viz, radar_option, table_viz
+from app.core.resume_agent.schemas import TOP_DIMENSIONS
 from app.domain.models.job import JobProfile
+from app.domain.services.match_record_service import get_snapshot_match_records
+from app.domain.services.snapshot_service import get_latest_snapshot
 
 #: 「岗位列表」默认给多少条 / 上限（防止一条消息塞进上百行表格）
 DEFAULT_LIST_LIMIT = 50
 MAX_LIST_LIMIT = 200
 
+#: 「我的匹配结果」默认给多少条 / 上限（匹配榜本来就只有 top-K，不必给太多）
+DEFAULT_MATCH_LIMIT = 10
+MAX_MATCH_LIMIT = 50
+
 
 @dataclass
 class WorkflowResult:
-    """工作流的产出。"""
+    """工作流的产出。
+
+    ``sources``（#21，2026-10-22）：这条回答的**结构化依据**，契约见
+    ``app/core/chat/sources.py``。工作流通常比 agent 更清楚自己查了哪些行，
+    所以由工作流自己填，而不是事后猜。
+    """
 
     text: str
     viz: list[dict[str, Any]] = field(default_factory=list)
+    sources: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -199,20 +213,23 @@ async def job_catalog(session: AsyncSession, ctx: WorkflowContext) -> WorkflowRe
                 ),
             )
         ]
-        return WorkflowResult(text=text, viz=viz)
+        return WorkflowResult(text=text, viz=viz, sources=[aggregate_source(total)])
 
     limit = _clamp_limit(ctx.params.get("limit"))
-    titles = (
-        (await session.execute(select(JobProfile.title).order_by(JobProfile.id).limit(limit)))
-        .scalars()
-        .all()
-    )
+    rows = (
+        await session.execute(
+            select(JobProfile.id, JobProfile.title).order_by(JobProfile.id).limit(limit)
+        )
+    ).all()
+    titles = [title for _, title in rows]
     shown = len(titles)
     more = "" if shown >= total else f"（共 {total} 个，这里只列出前 {shown} 个）"
     text = f"库里目前有 {total} 个岗位，下面按入库顺序列出前 {shown} 个。{more}".strip()
     return WorkflowResult(
         text=text,
         viz=[table_viz("岗位列表", ["#", "岗位名称"], [[i + 1, t] for i, t in enumerate(titles)])],
+        # #21：列出来的每一行都能追溯回具体岗位画像
+        sources=[job_source(job_id, title) for job_id, title in rows],
     )
 
 
@@ -225,9 +242,122 @@ def _clamp_limit(raw: Any) -> int:
     return max(1, min(value, MAX_LIST_LIMIT))
 
 
+def _clamp_match_limit(raw: Any) -> int:
+    """匹配结果条数的收敛（默认 10、上限 50），脏输入不抛错。"""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_MATCH_LIMIT
+    return max(1, min(value, MAX_MATCH_LIMIT))
+
+
+# ── 「我的」类工作流（#13，2026-10-22）：纯读库、0 token ────────────────────────
+#
+# 为什么值得抢过来：这两类问题的答案**完全由库里已有数据决定**，让模型自由发挥只会
+# 多花 token + 多一次幻觉机会。与 `job_catalog` 一样守住"绝不调模型"的底线。
+
+
+async def my_snapshot(session: AsyncSession, ctx: WorkflowContext) -> WorkflowResult:
+    """我的能力画像（六维雷达）—— 读最近一次快照，**不改任何数据**。"""
+    snapshot = await get_latest_snapshot(session, ctx.user_id)
+    if snapshot is None:
+        return WorkflowResult(
+            text=(
+                "你还没有能力画像。先去「简历」页上传简历并完成画像分析，"
+                "之后我就能按你的六维分数给建议了。"
+            )
+        )
+
+    scores = snapshot.six_dim_scores_json or {}
+    dimensions = list(TOP_DIMENSIONS)
+    # ⚠️ 缺维必须留 None（ECharts 断开），**不能**用 0 顶替 —— 0 会被读成"这一维极差"
+    values: list[float | None] = [
+        float(scores[dim]) if isinstance(scores.get(dim), (int, float)) else None
+        for dim in dimensions
+    ]
+    missing = [dim for dim, value in zip(dimensions, values, strict=True) if value is None]
+    scored = sorted(
+        ((dim, value) for dim, value in zip(dimensions, values, strict=True) if value is not None),
+        key=lambda kv: -kv[1],
+    )
+
+    lines = [f"这是你最近一次能力画像（快照 #{snapshot.id}）。"]
+    if scored:
+        lines.append("目前最强的两项是：" + "、".join(f"{dim}（{value:g}/5）" for dim, value in scored[:2]) + "。")
+    else:
+        lines.append("这次快照里还没有六维分数（画像分析可能没跑完）。")
+    if missing:
+        lines.append(f"还有 {len(missing)} 个维度没有打分：" + "、".join(missing) + "。")
+
+    return WorkflowResult(
+        text="\n".join(lines),
+        viz=[echarts_viz("radar", "你的六维能力画像", radar_option(dimensions, {"我的画像": values}))],
+        sources=[snapshot_source(snapshot.id)],
+    )
+
+
+async def my_matches(session: AsyncSession, ctx: WorkflowContext) -> WorkflowResult:
+    """我的匹配结果（只读最近一次匹配榜）—— **不会触发**新的匹配运行。
+
+    走 `run_matching` 既慢又会覆盖上一轮明细；学生问"我的匹配结果"时只是想看看已有的榜。
+    """
+    snapshot = await get_latest_snapshot(session, ctx.user_id)
+    if snapshot is None:
+        return WorkflowResult(
+            text="你还没有能力画像，所以还没有匹配结果。先到「简历」页完成画像分析。"
+        )
+
+    limit = _clamp_match_limit(ctx.params.get("limit"))
+    records = await get_snapshot_match_records(session, snapshot_id=snapshot.id, limit=limit)
+    if not records:
+        return WorkflowResult(
+            text=(
+                f"你最近一次画像（快照 #{snapshot.id}）还没有匹配结果。"
+                "到「匹配」页点一次「开始匹配」就能生成。"
+            ),
+            sources=[snapshot_source(snapshot.id)],
+        )
+
+    rows = [
+        [
+            item["rank"],
+            item["title"],
+            "—" if item["score"] is None else round(float(item["score"]) * 100, 1),
+        ]
+        for item in records
+    ]
+    # 2026-10-24：这批结果如果是**兜底**产出的，必须说清楚 ——
+    # 否则学生会把"参考岗位"当成"匹配结论"（兜底分数上限也更低）。
+    fallback = next((item.get("fallback") for item in records if item.get("fallback")), None)
+    note = ""
+    if fallback == "relaxed_distance":
+        note = "\n\n⚠️ 本次匹配放宽了相似度阈值（原阈值下没有岗位命中），结果仅供参考。"
+    elif fallback == "rule_only":
+        note = (
+            "\n\n⚠️ 本次结果**未使用向量相似度**（画像向量或岗位向量不可用），"
+            "只按六维画像与核心技能计算，分数上限更低。"
+        )
+    elif fallback == "catalog":
+        note = (
+            "\n\n⚠️ 当前没有可用于匹配的岗位画像，下面是库里最新入库的岗位，"
+            "**不代表匹配结论**。"
+        )
+
+    return WorkflowResult(
+        text=(
+            f"这是你最近一次匹配（快照 #{snapshot.id}）的结果，按匹配分从高到低取前 {len(records)} 条。"
+            "匹配分是 0~100 的百分制。" + note
+        ),
+        viz=[table_viz("我的匹配结果", ["排名", "岗位", "匹配分"], rows)],
+        sources=[job_source(item["job_id"], item["title"]) for item in records],
+    )
+
+
 #: 工作流注册表：``路由规则里的 workflow 名`` → 实现
 WORKFLOWS: dict[str, WorkflowFn] = {
     "job_catalog": job_catalog,
+    "my_snapshot": my_snapshot,
+    "my_matches": my_matches,
 }
 
 
@@ -241,7 +371,9 @@ async def run_workflow(name: str, session: AsyncSession, ctx: WorkflowContext) -
 
 __all__ = [
     "DEFAULT_LIST_LIMIT",
+    "DEFAULT_MATCH_LIMIT",
     "MAX_LIST_LIMIT",
+    "MAX_MATCH_LIMIT",
     "OTHER_CATEGORY",
     "TITLE_CATEGORIES",
     "WORKFLOWS",
@@ -249,5 +381,7 @@ __all__ = [
     "WorkflowResult",
     "classify_title",
     "job_catalog",
+    "my_matches",
+    "my_snapshot",
     "run_workflow",
 ]

@@ -96,12 +96,55 @@ class _StubEmbeddings:
 
 @pytest.fixture(scope="module", autouse=True)
 def offline_llm():
-    """把「简历解析 LLM」与「快照 embedding」换成替身 —— 本文件零网络、零计费。"""
+    """把「简历解析 LLM」与「快照 embedding」换成替身 —— 本文件零网络、零计费。
+
+    S10 起默认走 split（extract_profile → score_dimensions），所以除了旧的单次
+    `_parse_resume`，还要 patch 图模块里的两个 split 节点。
+    """
+    from app.core.dimensions.rubrics import DIMENSION_ORDER
+    from app.core.resume_agent import parse_graph as parse_graph_mod
     from app.core.resume_agent.tools import resume_parser
     from app.domain.services import snapshot_service
 
+    split_parsed = {k: v for k, v in FAKE_PARSED.items() if k != "dimension_scoring"}
+    fake_dimensions = {
+        dim: {"score": 6.0, "sub_dimensions": {}, "evidence_refs": ["p1"], "status": "ok"}
+        for dim in DIMENSION_ORDER
+    }
+    fake_evidence = [
+        {
+            "id": "p1",
+            "type": "work",
+            "title": "后端实习",
+            "text": "独立开发订单模块并上线",
+            "skills": ["Java"],
+            "supports_dimensions": ["专业技术能力", "实践经验背景"],
+        }
+    ]
+
+    async def _fake_extract_profile(state) -> dict:
+        return {
+            "parsed_resume": dict(split_parsed),
+            "evidence_pool": [dict(item) for item in fake_evidence],
+            "basic_info": dict(split_parsed.get("basic_info") or {}),
+            "status": "extracted",
+        }
+
+    async def _fake_score_dimensions(state) -> dict:
+        return {
+            "dimension_scoring": {
+                "profile_type": "candidate",
+                "dimensions": dict(fake_dimensions),
+            },
+            "scoring_meta": {"mode": "split", "dims_ok": 6},
+            "warnings": [],
+            "status": "scored",
+        }
+
     with (
         patch.object(resume_parser, "_parse_resume", new=AsyncMock(return_value=FAKE_PARSED)),
+        patch.object(parse_graph_mod, "node_extract_profile", new=_fake_extract_profile),
+        patch.object(parse_graph_mod, "node_score_dimensions", new=_fake_score_dimensions),
         # 注意 patch **消费方模块**里的名字：snapshot_service 是 `from ... import get_embeddings`
         patch.object(snapshot_service, "get_embeddings", lambda: _StubEmbeddings()),
     ):
@@ -156,7 +199,7 @@ def chain(live_client, chain_headers) -> dict:
         files={"file": ("e2e_chain.pdf", MINIMAL_PDF, "application/pdf")},
         headers=headers,
     )
-    assert upload.status_code == 202, upload.text
+    assert upload.status_code == 200, upload.text
     parsed = upload.json()
     assert parsed["status"] == "parsed", parsed
     assert parsed["five_layers"], "解析结果必须带五层画像（不能是空骨架）"

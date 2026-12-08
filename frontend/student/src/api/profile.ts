@@ -3,6 +3,9 @@
  * 封装画像数据获取、维度评分查询等接口
  * 画像数据来源于简历解析，通过 resume 端点获取
  * 对应后端 API: /api/v1/resume/latest, /api/v1/resume/{id}
+ *
+ * 错误提示约定：本模块的请求统一 `silent: true`（页面自己给内联错误/提示），
+ * 避免「拦截器弹一次 + 页面再弹一次」的双 toast。
  */
 
 import request from './request'
@@ -22,7 +25,7 @@ export interface AbilityProfileData {
 export interface DimensionScoreItem {
   top_dimension: string       // 顶层维度（中文）
   sub_dimension: string       // 子维度（中文）
-  score: number               // 评分（1-5）
+  score: number               // 评分（1-10）
   weight: number              // 权重
 }
 
@@ -30,7 +33,8 @@ export interface DimensionScoreItem {
 export interface RadarOption {
   indicators: { name: string; max: number }[]
   values: number[]
-  total_score: number
+  /** 六维全空时后端为 null（不给 0） */
+  total_score?: number | null
 }
 
 /** 简历状态响应（含画像关联） */
@@ -56,25 +60,57 @@ export interface ResumeDetailResponse {
   updated_at: string
 }
 
-/** POST /resume/upload 返回（Task 3：解析-only，202） */
+/** POST /resume/upload 返回（解析-only） */
 export interface UploadParseResult {
   resume_id: number
-  status: string                 // "parsed"
+  status: string                 // "parsed" | "parsed_blank"
   five_layers: AbilityProfileData | null
   dimension_scoring: DimensionScoring | null
+  /** 评分量表版本（2026-10-25 十分制）：回填表单时一并带回，快照据此冻结口径 */
+  rubric_version?: string | null
+  /** 非致命警告（C 方案）：如"N 个维度没有证据"，显示给用户但不阻塞 */
+  warning?: string | null
+  /** 证据池（C 方案）：确认画像时随表单回传，快照据此冻结 */
+  evidence_pool?: EvidenceItem[] | null
+  /** 打分可观测信息（非空维/失败维/闸门违规），仅用于提示与排障 */
+  scoring_meta?: Record<string, any> | null
+}
+
+/** 证据条目（后端 EvidenceItem） */
+export interface EvidenceItem {
+  id: string
+  type: string
+  title?: string
+  text: string
+  skills?: string[]
+  supports_dimensions?: string[]
+  /** 来自五层哪一块（如 `practice.work_experiences[0]`） */
+  source_layer?: string | null
+  source?: 'resume' | 'user_supplement'
 }
 
 /** 六维评分子项（TOP_DIMENSIONS 之一） */
 export interface SubDimensionScores {
-  score: number
-  sub_dimensions: Record<string, number>
+  /** 1–10，一位小数；`null` = 该维在简历里没有可指认证据（不是 0 分） */
+  score: number | null
+  sub_dimensions: Record<string, number | null>
+  /** 该维分数引用的证据池条目 id（C 方案） */
+  evidence_refs?: string[]
+  /** 打分依据的关键摘句 */
+  snippet?: string | null
+  /** 打分理由（只说明依据与锚点） */
+  reason?: string | null
+  /** 该维状态：ok / 无证据 / 打分失败 / 用户声明暂时没有 */
+  status?: 'ok' | 'no_evidence' | 'failed' | 'declared_absent'
+  model?: string | null
 }
 
 /** 六维评分（后端 DimensionScoring 契约） */
 export interface DimensionScoring {
   profile_type: string
-  total_dim_score: number
-  dimensions: Record<string, SubDimensionScores>
+  /** 六维非空值的等权平均；六维全空时为 null（后端不再输出 0） */
+  total_dim_score: number | null
+  dimensions: Record<string, SubDimensionScores | null>
 }
 
 /** GET/PUT /profile（resume_form 单一权威来源） */
@@ -111,6 +147,8 @@ export interface SnapshotDetail {
   form: Record<string, any>
   five_layers: Record<string, any>
   dimension_scores: Record<string, any>
+  /** 证据池（冻结于快照；旧快照/single 模式为 []） */
+  evidence_pool?: EvidenceItem[]
   has_embedding: boolean
 }
 
@@ -118,6 +156,49 @@ export interface SnapshotDetail {
 export type SnapshotPollResult =
   | { ok: true; snapshotId: number }
   | { ok: false; message: string }
+
+/** 缺失维度的一个待填字段（后端下发的 widget 提示） */
+export interface GapField {
+  key: string
+  label: string
+  widget: string
+  required?: boolean
+  entry_fields?: { key: string; label: string }[]
+}
+
+/** 缺失维度 + 要填什么 + 「暂时没有」文案 */
+export interface PortraitGap {
+  dimension: string
+  layer: string
+  hint: string
+  fields: GapField[]
+  declared_absent_label: string
+}
+
+/** GET /resume/{id}/portrait-gaps */
+export interface PortraitGaps {
+  resume_id: number
+  /** 每个维度要么有分、要么被显式声明「暂时没有」 */
+  complete: boolean
+  /** 六维全空且无声明（扫描件等）→ 应引导重传而不是手工填 */
+  blank: boolean
+  scored: Record<string, number>
+  declared_absent: string[]
+  missing: PortraitGap[]
+  rubric_version: string | null
+}
+
+/** POST /resume/{id}/supplement：新的 gaps + 可直接回填表单的解析结果 */
+export interface SupplementResult extends PortraitGaps {
+  five_layers: AbilityProfileData | null
+  dimension_scoring: DimensionScoring | null
+  /** 本轮真的被重评的维度 */
+  rescored: string[]
+  /** 降级提示：评分服务不可用时，内容已保存、该维仍缺 */
+  warning?: string | null
+  /** 因「本轮同时填了内容」而被忽略的「暂时没有」声明 */
+  ignored_declared_absent?: string[]
+}
 
 // ==================== API 方法 ====================
 
@@ -127,14 +208,14 @@ export const profileApi = {
    * GET /api/v1/resume/latest
    */
   getLatestResume: (): Promise<ResumeStatusResponse> =>
-    request.get<any, ResumeStatusResponse>('/resume/latest'),
+    request.get<ResumeStatusResponse, ResumeStatusResponse>('/resume/latest', { silent: true }),
 
   /**
    * 获取简历详情（含 parsed_data 五层画像）
    * GET /api/v1/resume/{resume_id}
    */
   getResumeDetail: (resumeId: number): Promise<ResumeDetailResponse> =>
-    request.get<any, ResumeDetailResponse>(`/resume/${resumeId}`),
+    request.get<ResumeDetailResponse, ResumeDetailResponse>(`/resume/${resumeId}`, { silent: true }),
 
   /**
    * 获取雷达图数据
@@ -142,7 +223,7 @@ export const profileApi = {
    * 返回 { indicators, values, total_score }（可直接喂给 <RadarChart :data>）
    */
   getRadarData: (resumeId: number): Promise<RadarOption> =>
-    request.get<any, RadarOption>(`/resume/${resumeId}/radar`),
+    request.get<RadarOption, RadarOption>(`/resume/${resumeId}/radar`, { silent: true }),
 
   /**
    * 上传简历并解析（解析-only，后端同步返回结果）
@@ -150,16 +231,19 @@ export const profileApi = {
    * ⚠️ 后端仅接受 PDF（校验后缀 + %PDF magic + max_upload_size_mb）
    *
    * ⚠️⚠️ 这一次请求**必须单独放宽超时**：后端是**同步解析**（LLM 跑完才返回），
-   * 实测 1 页 PDF 要 35–40 秒，而 `request.ts` 里 axios 的全局超时是 **30 秒**。
+   * split 模式含 6 维并发打分 + 单维重试，实测可超 150 秒；后端上限已调到 300s，
+   * 这里设 330s 保证客户端不会先断（S13）。
    * 超时后 axios 会 abort，但后端**会照常跑完并落库** —— 用户看到的是"解析失败，请重试"，
    * 重试又让同一份简历被再解析一遍（2026-10-04 实测：同一 content_hash 落了 3 条记录、
-   * 烧了 3 次 LLM）。放宽到 180 秒后前端能正常拿到结果。
-   * 后端另有按 `content_hash` 复用已解析结果的兜底，两条一起才彻底闭环。
+   * 烧了 3 次 LLM）。后端另有按 `content_hash` 复用已解析结果的兜底，两条一起才彻底闭环。
    */
   uploadResumeForParse: (file: File): Promise<UploadParseResult> => {
     const fd = new FormData()
     fd.append('file', file)
-    return request.post<any, UploadParseResult>('/resume/upload', fd, { timeout: 180000 })
+    return request.post<UploadParseResult, UploadParseResult>('/resume/upload', fd, {
+      timeout: 330000,
+      silent: true,
+    })
   },
 
   /**
@@ -167,36 +251,42 @@ export const profileApi = {
    * GET /api/v1/profile
    */
   getProfile: (): Promise<ProfileResponse> =>
-    request.get<any, ProfileResponse>('/profile'),
+    request.get<ProfileResponse, ProfileResponse>('/profile', { silent: true }),
 
   /**
    * 整表覆盖 resume_form
    * PUT /api/v1/profile
    */
   updateProfile: (resumeForm: Record<string, any>): Promise<ProfileResponse> =>
-    request.put<any, ProfileResponse>('/profile', { resume_form: resumeForm }),
+    request.put<ProfileResponse, ProfileResponse>('/profile', { resume_form: resumeForm }, { silent: true }),
 
   /**
    * 发起异步快照生成，返回 task_id
    * POST /api/v1/profile/snapshot
    */
   createSnapshot: (): Promise<SnapshotCreateResponse> =>
-    request.post<any, SnapshotCreateResponse>('/profile/snapshot'),
+    request.post<SnapshotCreateResponse, SnapshotCreateResponse>('/profile/snapshot', undefined, { silent: true }),
 
   /**
    * 轮询快照任务直到 done/failed 或超时
    * GET /api/v1/profile/snapshot/{task_id}
    * @param timeoutSec 总超时秒数（默认 20）
    * @param intervalMs 轮询间隔毫秒（默认 1000）
+   * @param signal 取消信号（页面卸载时中止，避免离开后仍打 20 次请求）
    */
   pollSnapshot: async (
     taskId: string,
     timeoutSec = 20,
     intervalMs = 1000,
+    signal?: AbortSignal,
   ): Promise<SnapshotPollResult> => {
     const deadline = Date.now() + timeoutSec * 1000
     while (Date.now() < deadline) {
-      const res = await request.get<any, SnapshotPollResponse>(`/profile/snapshot/${taskId}`)
+      if (signal?.aborted) return { ok: false, message: '已取消' }
+      const res = await request.get<SnapshotPollResponse, SnapshotPollResponse>(`/profile/snapshot/${taskId}`, {
+        signal,
+        silent: true,
+      })
       if (res.status === 'done') {
         if (res.snapshot_id == null) return { ok: false, message: '快照任务完成但缺少 snapshot_id' }
         return { ok: true, snapshotId: res.snapshot_id }
@@ -214,12 +304,31 @@ export const profileApi = {
    * GET /api/v1/profile/snapshots
    */
   getSnapshots: (): Promise<SnapshotSummary[]> =>
-    request.get<any, SnapshotSummary[]>('/profile/snapshots'),
+    request.get<SnapshotSummary[], SnapshotSummary[]>('/profile/snapshots', { silent: true }),
 
   /**
    * 快照详情
    * GET /api/v1/profile/snapshots/{id}
    */
   getSnapshotDetail: (snapshotId: number): Promise<SnapshotDetail> =>
-    request.get<any, SnapshotDetail>(`/profile/snapshots/${snapshotId}`),
+    request.get<SnapshotDetail, SnapshotDetail>(`/profile/snapshots/${snapshotId}`, { silent: true }),
+
+  /**
+   * 画像还缺哪些维度、每一维要填什么（Step 13）
+   * GET /api/v1/resume/{resumeId}/portrait-gaps
+   */
+  getPortraitGaps: (resumeId: number): Promise<PortraitGaps> =>
+    request.get<PortraitGaps, PortraitGaps>(`/resume/${resumeId}/portrait-gaps`, { silent: true }),
+
+  /**
+   * 提交补充：填内容 → 只重评这些维；勾「暂时没有」→ 只记声明、不调模型
+   * POST /api/v1/resume/{resumeId}/supplement
+   */
+  submitSupplement: (
+    resumeId: number,
+    payload: { items?: Record<string, Record<string, any>>; declared_absent?: string[] },
+  ): Promise<SupplementResult> =>
+    request.post<SupplementResult, SupplementResult>(`/resume/${resumeId}/supplement`, payload, {
+      silent: true,
+    }),
 }

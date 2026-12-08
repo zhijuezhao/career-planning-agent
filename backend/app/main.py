@@ -135,6 +135,30 @@ def create_app() -> FastAPI:
             logger.warning("Agent stale task recovery skipped | error={}", exc)
 
     @app.on_event("startup")
+    async def start_automation_scheduler():
+        """行业自动化调度：每 60s 检查到期配置，PG 锁保证多 worker 只跑一次。"""
+        import asyncio
+
+        from app.domain.services.automation_service import run_due_schedules
+
+        async def loop():
+            await asyncio.sleep(15)
+            while True:
+                try:
+                    await run_due_schedules()
+                except Exception as exc:  # noqa: BLE001 - 调度失败不能拖垮 API
+                    logger.warning("Automation scheduler tick failed | error={}", exc)
+                await asyncio.sleep(60)
+
+        app.state.automation_scheduler_task = asyncio.create_task(loop())
+
+    @app.on_event("shutdown")
+    async def stop_automation_scheduler():
+        task = getattr(app.state, "automation_scheduler_task", None)
+        if task is not None:
+            task.cancel()
+
+    @app.on_event("startup")
     async def warm_llm_registry():
         """预热模型配置快照（B2-1）。
 

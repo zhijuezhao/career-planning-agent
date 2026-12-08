@@ -13,48 +13,32 @@ const journey = useJourneyStore()
 const userStore = useUserStore()
 
 const currentStep = computed<GuideStep>(() => (route.meta.guide as GuideStep) ?? 'resume')
-const currentIndex = computed(() => GUIDE_STEPS.findIndex(s => s.key === currentStep.value))
-const nextStep = computed(() =>
-  currentIndex.value >= GUIDE_STEPS.length - 1 ? null : GUIDE_STEPS[currentIndex.value + 1])
 const headerText = computed(() => `我在 ${GUIDE_STEP_MAP[currentStep.value].title}`)
-const nextText = computed(() => {
-  if (currentIndex.value >= GUIDE_STEPS.length - 1) return '旅程已完成，生成报告'
-  return `下一步：${GUIDE_STEPS[currentIndex.value + 1].label}`
-})
-const canAdvance = computed(() => {
-  // 每步自检由页面组件调用 journey.setGuideStep(nextKey) 达成；此处只按 store 顺序放行
-  // 方案 (b)：store 前端本地 guideStep ≥ 本步 -> 可进一步（按步骤索引比较，见 R-9.5）
-  const next = nextStep.value
-  if (!next) return true                                   // 最后一步（生成报告页）：按钮常亮
-  const doneIndex = GUIDE_STEPS.findIndex(s => s.key === journey.guideStep)
-  return doneIndex >= currentIndex.value + 1               // 已走完本步（或更远）才放行
-})
 
-function advance() {
-  if (currentIndex.value >= GUIDE_STEPS.length - 1) { router.push(GUIDE_STEP_MAP.done.route); return }
-  router.push(GUIDE_STEPS[currentIndex.value + 1].route)
-}
-function back() {
-  if (currentIndex.value === 0) { router.push('/welcome'); return }
-  router.push(GUIDE_STEPS[currentIndex.value - 1].route)
+function handleLogout(): void {
+  userStore.logout()
+  journey.clearCache()
+  void router.push('/login')
 }
 </script>
 
 <template>
   <div class="guide-layout">
     <header class="guide-bar">
-      <router-link to="/" class="brand">CareerAgent</router-link>
-      <div class="stage-pocket">
-        <span class="stage-here">{{ headerText }}</span>
-        <span v-if="nextText" class="stage-next">{{ nextText }}</span>
+      <div class="gb-left">
+        <router-link :to="{ path: '/welcome', query: { reenter: '1' } }" class="gb-brand"><span class="gb-mark">C</span>CareerAgent</router-link>
+        <span class="gb-divider" aria-hidden="true" />
+        <div class="gb-crumb">
+          <b>{{ headerText }}</b>
+        </div>
       </div>
-      <div class="user-area">
-        <router-link to="/chat" class="chat-link">AI 对话</router-link>
+      <div class="gb-right">
+        <router-link to="/chat" class="u-btn u-btn--ghost u-btn--sm">AI 对话</router-link>
         <el-dropdown trigger="click">
-          <span class="user-pill">{{ userStore.userInfo?.username || '我' }}</span>
+          <span class="gb-user">{{ userStore.userInfo?.username || '我' }}</span>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item @click="userStore.logout()">退出登录</el-dropdown-item>
+              <el-dropdown-item @click="handleLogout">退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -70,15 +54,6 @@ function back() {
         </Transition>
       </router-view>
     </main>
-
-    <nav class="guide-actions">
-      <p v-if="journey.offline" class="offline-hint">离线缓存</p>
-      <div class="action-btns">
-        <el-button class="back-btn hover-lift" @click="back">上一步</el-button>
-        <el-button type="primary" class="advance-btn hover-lift press-effect"
-                   :disabled="!canAdvance" @click="advance">下一步</el-button>
-      </div>
-    </nav>
   </div>
 </template>
 
@@ -87,72 +62,113 @@ function back() {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  background: var(--c-bg);
 }
 .guide-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
-  padding: var(--space-4) var(--space-8);
-  border-bottom: 1px solid var(--c-bg-mute);
-  background: var(--c-surface);
+  height: var(--topbar-h, 58px);
+  padding: 0 26px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(16px);
 }
-.brand {
-  font-family: var(--font-display);
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--c-text-1);
+.gb-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.gb-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ink);
   text-decoration: none;
   white-space: nowrap;
 }
-.stage-pocket {
+.gb-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  background: linear-gradient(135deg, var(--acc), var(--acc-fill));
+  box-shadow: 0 6px 16px -6px var(--acc);
+}
+.gb-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+}
+.gb-crumb {
   display: flex;
   flex-direction: column;
-  align-items: center;
   gap: 2px;
+  min-width: 0;
 }
-.stage-here {
-  font-size: 14px;
+.gb-crumb b {
+  font-size: 12.5px;
   font-weight: 600;
-  color: var(--c-text-1);
+  color: var(--ink);
 }
-.stage-next {
-  font-size: 12px;
-  color: var(--c-text-3);
+.gb-next {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.user-area {
+.gb-right {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
+  gap: 10px;
 }
-.chat-link {
-  font-size: 13px;
-  color: var(--c-brand);
-  text-decoration: none;
-}
-.user-pill {
+.gb-user {
   cursor: pointer;
-  font-size: 13px;
-  color: var(--c-text-1);
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--ink-2);
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
 }
 .guide-content {
   flex: 1;
   width: 100%;
-  max-width: 720px;
+  max-width: 780px;
   margin: 0 auto;
-  padding: var(--space-12) var(--space-6) var(--space-8);
+  padding: 30px 24px 28px;
 }
 .guide-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 15;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
   width: 100%;
-  max-width: 720px;
+  max-width: 780px;
   margin: 0 auto;
-  padding: var(--space-4) var(--space-6) var(--space-8);
-  border-top: 1px solid var(--c-bg-mute);
+  padding: 14px 24px 18px;
+  border-top: 1px solid var(--line);
+  background: rgba(250, 251, 253, 0.9);
+  backdrop-filter: blur(12px);
 }
 .action-btns {
   display: flex;
@@ -161,8 +177,21 @@ function back() {
   margin-left: auto;
 }
 .offline-hint {
+  margin: 0;
   font-size: 12px;
   color: var(--c-warning);
-  margin: 0;
+}
+
+@media (max-width: 760px) {
+  .guide-bar {
+    padding: 0 14px;
+  }
+  .gb-divider,
+  .gb-next {
+    display: none;
+  }
+  .guide-content {
+    padding: 20px 14px;
+  }
 }
 </style>

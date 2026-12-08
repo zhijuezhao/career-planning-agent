@@ -9,18 +9,27 @@ packages = [{include = "app", from = "backend"}]
 [tool.poetry.dependencies]
 python = "^3.12"
 
-# Web framework
-fastapi = "^0.115.0"
-uvicorn = {extras = ["standard"], version = "^0.30.0"}
-sse-starlette = "^2.0.0"
+# ── 版本口径（#29，2026-10-22 对齐）────────────────────────────────────────────
+# 这里的历史问题是"三方不一致"：本文件声明 langgraph<0.3 / langchain<0.4，
+# 而开发与全量回归实际跑在 **langgraph 1.2.11 / langchain 1.3.18**（1721 passed），
+# `Dockerfile.backend` 又是完全 unpinned → 本机、CI、容器是三套世界。
+#
+# 现在的口径：**下限 = 已实测通过的版本，上限 = 下一个大版本**；
+# 容器侧在 `Dockerfile.backend` 里按同一批精确版本 `==` 钉住，两边不再各说各话。
+# 升级任一 major 时：先改这里 → 重装 → 跑全量 `pytest tests` → 再同步 Dockerfile。
 
-# LangChain ecosystem
-langchain = ">=0.3,<0.4"
-langchain-core = ">=0.3,<0.4"
-langchain-community = ">=0.3,<0.4"
-langchain-openai = ">=0.2,<0.3"
-langgraph = ">=0.2,<0.3"
-langsmith = ">=0.1,<0.2"
+# Web framework
+fastapi = ">=0.141,<1"
+uvicorn = {extras = ["standard"], version = ">=0.52,<1"}
+sse-starlette = ">=3.4,<4"
+
+# LangChain 生态（实测组合：langchain 1.3.18 / core 1.6.1 / openai 1.6.0 / langgraph 1.2.11）
+langchain = ">=1.3,<2"
+langchain-core = ">=1.6,<2"
+langchain-community = ">=0.4,<1"
+langchain-openai = ">=1.6,<2"
+langgraph = ">=1.2,<2"
+langsmith = ">=0.12,<1"
 
 # Database
 # ⚠ `[asyncio]` extra 不能省：SQLAlchemy 2.1 起**不再自动安装 greenlet**，
@@ -28,46 +37,64 @@ langsmith = ">=0.1,<0.2"
 #    （2026-10-09 CI 实测：alembic env.py 导入即挂，整条迁移链跑不起来）。
 #    同时把上界收到 `<2.1`：本项目/测试是在 2.0.x 上开发验证的，升 2.1 应单独做一遍回归。
 sqlalchemy = {extras = ["asyncio"], version = ">=2.0.35,<2.1"}
-# 允许 0.31（本地验证组合）；`^0.29.0` 会锁死到 0.29.x，与开发环境不一致
+# 允许 0.31（本地验证组合：0.31.0）；`^0.29.0` 会锁死到 0.29.x，与开发环境不一致
 asyncpg = ">=0.29.0,<0.32"
-alembic = "^1.13.0"
-pgvector = "^0.3.0"
+alembic = ">=1.19,<2"
+# 实测 0.5.0（`^0.3.0` 在 0.x 上等价于锁死 0.3.x，装不到开发环境的 0.5）
+pgvector = ">=0.5,<1"
 
 # Cache & scheduling
-redis = "^5.1.0"
-apscheduler = "^3.10.4"
+# `redis` 当前**没有任何代码 import 它**（只有 `settings.redis_url` 这个预留配置）。
+# 声明但不用 = 纯粹让镜像变大 + 让"装了却没用"难以发现；等真接入缓存时再加回来。
+# redis = ">=5.1,<6"
+apscheduler = ">=3.11,<4"
 
 # Utilities
-pydantic = "^2.9.0"
-pydantic-settings = "^2.6.0"
+pydantic = ">=2.12,<3"
+pydantic-settings = ">=2.15,<3"
 # `app/schemas/user.py` 用了 `EmailStr` → pydantic 需要 email-validator，
 # 否则 import 阶段直接 ImportError（2026-10-09 审计：此前只写在 CI 的临时 pip 列表里，
 # 项目自身依赖清单漏了，别人 clone 下来装不起来）。
-email-validator = "^2.2.0"
-python-jose = {extras = ["cryptography"], version = "^3.3.0"}
-passlib = {extras = ["bcrypt"], version = "^1.7.4"}
+email-validator = ">=2.3,<3"
+python-jose = {extras = ["cryptography"], version = ">=3.5,<4"}
+passlib = {extras = ["bcrypt"], version = ">=1.7.4,<2"}
 # passlib 1.7.4 与 bcrypt 5.x 不兼容（读 `bcrypt.__about__` 失败），
 # 这里显式钉在 4.0.x —— 与开发环境一致，也避免 CI 装到 5.x 才炸。
 bcrypt = ">=4.0.1,<4.1"
-python-multipart = "^0.0.12"
-loguru = "^0.7.2"
-httpx = "^0.27.0"
-beautifulsoup4 = "^4.12.0"
+python-multipart = ">=0.0.32,<1"
+loguru = ">=0.7.3,<1"
+httpx = ">=0.28,<1"
+# 中文分词（#19 混合检索）：应用侧分词后写入 `career_knowledge.search_text`，
+# 库侧只做 `to_tsvector('simple', ...)`。**纯 Python、无编译依赖** ——
+# 之所以不用 zhparser/pg_bigm：`pgvector/pgvector:pg17` 镜像不含这些扩展，CI 也装不上。
+jieba = ">=0.42.1,<1"
+beautifulsoup4 = ">=4.15,<5"
 # `app/core/link_enrich/extract.py` 直接 `from lxml import html`（XPath 提取），
 # 它是直接依赖而非可选传递依赖，必须显式声明。
-lxml = "^5.3.0"
-pdfplumber = "^0.11.4"
-python-docx = "^1.1.0"
-pandas = "^2.1.4"
-openpyxl = "^3.1.0"
-xlrd = "^2.0.1"
+lxml = ">=6.1,<7"
+# `link_enrich/extract.py` 在函数内 `import trafilatura`（延迟导入，L2 正文抽取）。
+# 之前**只写在 Dockerfile 里**，pyproject 漏了 → `pip install -e .` 装出来的环境缺它，
+# 一旦打开 LINK_ENRICH 的正文抽取就会 ImportError。
+# 但它是**可选特性**（`LINK_ENRICH_*` 默认关闭），所以做成 optional extra：
+#   pip install -e ".[link-enrich]"
+trafilatura = { version = ">=2.0,<3", optional = true }
+pdfplumber = ">=0.11.4,<0.12"
+python-docx = ">=1.2,<2"
+pandas = ">=2.3,<3"
+openpyxl = ">=3.1,<4"
+xlrd = ">=2.0.2,<3"
 
 [tool.poetry.group.dev.dependencies]
-pytest = "^8.3.0"
-pytest-asyncio = "^0.24.0"
-pytest-cov = "^5.0.0"
-ruff = "^0.7.0"
-httpx = "^0.27.0"
+pytest = ">=8.4,<9"
+pytest-asyncio = ">=1.4,<2"
+pytest-cov = ">=7.1,<8"
+ruff = ">=0.16,<1"
+httpx = ">=0.28,<1"
+
+# 可选特性（默认关闭）：链接富化的正文抽取。开启 `LINK_ENRICH_*` 前先装它。
+#   pip install -e ".[link-enrich]"
+[tool.poetry.extras]
+link-enrich = ["trafilatura"]
 
 [build-system]
 requires = ["poetry-core"]

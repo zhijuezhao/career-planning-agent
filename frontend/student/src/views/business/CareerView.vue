@@ -25,6 +25,8 @@ const selectedId = ref<number | null>(null)
 const detail = ref<ReportRecordDetail | null>(null)
 const detailLoading = ref(false)
 const downloading = ref(false)
+/** 版本详情请求序号：快速切换版本时旧响应不覆盖新选择 */
+let detailSeq = 0
 
 function formatDateTime(value: string | null | undefined): string {
   if (!value) return '—'
@@ -42,14 +44,18 @@ const selectedRecord = computed<ReportRecord | null>(
   () => records.value.find(r => r.id === selectedId.value) ?? null)
 
 async function loadDetail(id: number): Promise<void> {
+  const seq = ++detailSeq
   detailLoading.value = true
   try {
-    detail.value = await reportApi.getRecord(id)
+    const res = await reportApi.getRecord(id)
+    if (seq === detailSeq) detail.value = res
   } catch {
-    detail.value = null
-    ElMessage.error('报告详情加载失败')
+    if (seq === detailSeq) {
+      detail.value = null
+      ElMessage.error('报告详情加载失败')
+    }
   } finally {
-    detailLoading.value = false
+    if (seq === detailSeq) detailLoading.value = false
   }
 }
 
@@ -102,7 +108,8 @@ async function downloadWord(): Promise<void> {
     document.body.removeChild(a)
     URL.revokeObjectURL(url)
     ElMessage.success('Word 已开始下载')
-    await loadDetail(rec.id)   // 惰性生成后后端回填 word_file_path
+    // 惰性生成后后端回填 word_file_path；用户已切版本时不要覆盖当前正文
+    if (selectedId.value === rec.id) await loadDetail(rec.id)
   } catch {
     ElMessage.error('下载失败，请稍后重试')
   } finally {
@@ -121,7 +128,7 @@ function goGenerate(): void {
     <header class="page-head">
       <div>
         <h2 class="page-title">职业报告</h2>
-        <p class="page-desc">共 {{ records.length }} 份报告；选择版本查看全文或下载 Word。</p>
+        <p class="page-desc">共 {{ records.length }} 份报告；选择版本查看全文或导出 Word。</p>
       </div>
       <el-button
         v-if="records.length"
@@ -131,7 +138,7 @@ function goGenerate(): void {
         :loading="downloading"
         @click="downloadWord"
       >
-        下载 Word
+        导出 Word
       </el-button>
     </header>
 
@@ -180,7 +187,7 @@ function goGenerate(): void {
         >
           <template #header>
             <el-button link type="primary" :loading="downloading" @click="downloadWord">
-              下载 Word
+              导出 Word
             </el-button>
           </template>
           <div v-if="detailLoading" class="detail-loading">正在读取报告全文…</div>

@@ -105,3 +105,6 @@ docs/本地运行自动说明.md
 /项目开发文档.md
 # 若以后想把这类文档集中到一处，用这个目录（同样只在本机）
 /docs-internal/
+
+# Local A/B comparison sandbox: excluded from VCS, isolated from production code
+/ab_test/

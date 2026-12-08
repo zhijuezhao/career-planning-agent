@@ -6,6 +6,7 @@ import re
 from langchain_core.tools import tool
 from loguru import logger
 
+from app.core.dimensions.rubrics import RUBRIC_VERSION
 from app.core.llm.gateway import get_llm_gateway
 from app.core.llm.prompts.job_portrait import build_portrait_messages
 
@@ -26,13 +27,16 @@ def _strip_json_fences(text: str) -> str:
 _DEFAULT_PORTRAIT = {
     # 六维（2026-09-27 P5 起；原为英文五维）—— 维度名与学生侧**逐字相同**，
     # 否则 `job_matcher` 逐维对比对不上。key_skills 只挂在「专业技术能力」下（用户拍板）。
+    # ⚠️ 2026-10-25 十分制：兜底值 3 → **5.5**（旧 3 分 = 新制 5.5，即"达标档中点"）。
+    # 重要：凡是这批兜底值都必须带 `portrait_meta.status="fallback"`，否则迁移脚本
+    # 会把它当成真实评分开根号（当年"全 3"就是靠猜才被发现的）。
     "six_dimensions": {
-        "专业技术能力": {"score": 3, "key_skills": []},
-        "实践经验背景": {"score": 3},
-        "通用软素质": {"score": 3},
-        "职业匹配度": {"score": 3},
-        "成长潜力": {"score": 3},
-        "基础资质条件": {"score": 3},
+        "专业技术能力": {"score": 5.5, "key_skills": []},
+        "实践经验背景": {"score": 5.5},
+        "通用软素质": {"score": 5.5},
+        "职业匹配度": {"score": 5.5},
+        "成长潜力": {"score": 5.5},
+        "基础资质条件": {"score": 5.5},
     },
     "outlook": {
         "outlook": "成熟",
@@ -88,10 +92,47 @@ def _resolve_model_keys(data: dict) -> tuple[dict, list[str]]:
 
 
 def _is_usable_dimensions(value: object) -> bool:
-    """六维必须是「有至少一个维度带整数 score 的字典」——否则它对匹配毫无用处。"""
+    """六维必须是「有至少一个维度带数字 score 的字典」——否则它对匹配毫无用处。
+
+    ⚠️ 2026-10-25 十分制后 score 可以是 **float**（如 6.5），只认 `int` 会把
+    合法画像判成"不可用"并落回默认值 —— 这个坑在迁移当天最容易踩。
+    """
     if not isinstance(value, dict):
         return False
-    return any(isinstance(dim, dict) and isinstance(dim.get("score"), int) for dim in value.values())
+    for dim in value.values():
+        if not isinstance(dim, dict):
+            continue
+        score = dim.get("score")
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            return True
+    return False
+
+
+#: 岗位侧各维的重要性标记（来自单轴合成规则，见 `rubrics.render_rubric("job")`）
+_IMPORTANCE_VALUES = {"low", "normal", "critical"}
+
+
+def _split_importance(dims: object) -> tuple[dict, dict[str, str]]:
+    """把每维的 `importance_hint` 从维度块里**摘出来**，单独放 `portrait_meta`。
+
+    为什么要摘：`requirement_intensity` 是匹配端逐维读 `score` 的地方，
+    多出来的键会让 `_scores_from_dimension_json` 之类的解析器多担一份风险
+    （历史上这里已经因为"整份 DimensionScoring 被当维度名"出过错）。
+    """
+    if not isinstance(dims, dict):
+        return {}, {}
+    cleaned: dict = {}
+    hints: dict[str, str] = {}
+    for name, detail in dims.items():
+        if not isinstance(detail, dict):
+            cleaned[name] = detail
+            continue
+        body = dict(detail)
+        hint = body.pop("importance_hint", None)
+        if isinstance(hint, str) and hint.strip().lower() in _IMPORTANCE_VALUES:
+            hints[str(name)] = hint.strip().lower()
+        cleaned[name] = body
+    return cleaned, hints
 
 
 def _normalise_outlook(value: object) -> dict:
@@ -168,15 +209,23 @@ async def portrait_builder(job_data: str) -> dict:
             elif warnings:
                 logger.info("Portrait 载荷有额外键（不影响使用）| warnings={}", warnings)
 
+            usable = _is_usable_dimensions(dims)
+            clean_dims, hints = _split_importance(
+                dims if usable else _DEFAULT_PORTRAIT["six_dimensions"]
+            )
             return {
-                "six_dimensions": (
-                    dims if _is_usable_dimensions(dims) else _DEFAULT_PORTRAIT["six_dimensions"]
-                ),
+                "six_dimensions": clean_dims,
                 "outlook": _normalise_outlook(resolved.get("outlook")),
                 "summary": summary if isinstance(summary, str) else "",
                 "portrait_ok": not blocking,
                 "portrait_error": "；".join(blocking) if blocking else None,
                 "portrait_warnings": warnings,
+                "portrait_meta": {
+                    "rubric_version": RUBRIC_VERSION,
+                    "status": "fallback" if blocking else "ok",
+                    "importance_hint": hints,
+                    "portrait_error": "；".join(blocking) if blocking else None,
+                },
             }
         except Exception as exc:  # noqa: BLE001 - 重试后仍失败则兜底，但必须让调用方看得见
             last_error = f"{type(exc).__name__}: {exc}"
@@ -187,4 +236,14 @@ async def portrait_builder(job_data: str) -> dict:
                 last_error,
             )
 
-    return {**_DEFAULT_PORTRAIT, "portrait_ok": False, "portrait_error": last_error}
+    return {
+        **_DEFAULT_PORTRAIT,
+        "portrait_ok": False,
+        "portrait_error": last_error,
+        "portrait_meta": {
+            "rubric_version": RUBRIC_VERSION,
+            "status": "fallback",
+            "importance_hint": {},
+            "portrait_error": last_error,
+        },
+    }
