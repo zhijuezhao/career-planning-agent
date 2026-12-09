@@ -6,7 +6,7 @@ from app.config import get_settings
 from app.domain.models.profile_snapshot import ProfileSnapshot
 from app.main import app
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -52,6 +52,45 @@ def _create_user(client: TestClient, username: str) -> int:
         "password": "test123456",
     })
     return asyncio.run(_get_user_id(username))
+
+
+# ── 维度权重表的数据保护 ──────────────────────────────────────────────────────
+# 权重表是开发库里的真实配置表（匹配引擎按岗位行业读取）。本文件的用例通过接口
+# 往里写行，此前只删了“删除类别”那一行，其余每跑一次就多留 3 类（累计过 176 行）。
+# 两层保护：① 每个用例结束后删掉本文件创建的类别；② 整个模块结束后对比前后的
+# 类别名单，任何遗留都清掉并让测试失败——这样别的用例写漏了也会被发现。
+
+
+async def _weight_categories() -> set[str]:
+    from app.domain.models.dimension_weight import DimensionWeight
+
+    async with AsyncSession(_test_engine) as session:
+        return set((await session.execute(select(DimensionWeight.job_category))).scalars().all())
+
+
+async def _delete_weight_categories(categories: tuple[str, ...] | list[str]) -> int:
+    from app.domain.models.dimension_weight import DimensionWeight
+
+    async with AsyncSession(_test_engine) as session:
+        result = await session.execute(
+            delete(DimensionWeight).where(DimensionWeight.job_category.in_(categories))
+        )
+        await session.commit()
+        return int(result.rowcount or 0)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _dimension_weights_table_guard():
+    """模块跑完后权重表必须与跑之前完全一致；只清理本模块新增的类别。"""
+    before = asyncio.run(_weight_categories())
+    yield
+    leftovers = sorted(asyncio.run(_weight_categories()) - before)
+    if leftovers:
+        asyncio.run(_delete_weight_categories(leftovers))
+        pytest.fail(
+            f"dimension_weights 遗留了 {len(leftovers)} 个测试类别（已清理）: {leftovers[:5]}",
+            pytrace=False,
+        )
 
 
 class TestSnapshotsAPI:
@@ -129,6 +168,16 @@ class TestSnapshotsAPI:
 
 
 class TestDimensionWeightsAPI:
+    #: 本类各用例通过接口创建的类别名（均带模块级时间戳后缀）
+    _CATEGORIES = ("测试类别", "重复类别", "更新类别", "删除类别", "筛选类别")
+
+    @pytest.fixture(autouse=True)
+    def _cleanup_weights(self):
+        yield
+        asyncio.run(
+            _delete_weight_categories([f"{name}_{_ts}" for name in self._CATEGORIES])
+        )
+
     def test_list_dimension_weights(self, admin_token: str, client: TestClient):
         """Test listing dimension weights."""
         resp = client.get(
