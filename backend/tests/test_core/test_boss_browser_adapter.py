@@ -24,6 +24,7 @@ from app.core.job_agent.collect.adapters.boss_browser import (
     build_row,
 )
 from app.core.job_agent.collect.adapters.registry import get_source
+from app.core.job_agent.collect.browser import DailyQuota
 from app.core.job_agent.collect.types import CollectTarget, SourceBlocked, SourceUnavailable
 
 LIST_ITEM = {
@@ -134,8 +135,40 @@ def _target(**overrides: Any) -> CollectTarget:
     return CollectTarget(**{**base, **overrides})
 
 
-def _adapter(facade: FakeFacade) -> BossBrowserAdapter:
-    return BossBrowserAdapter(facade=facade, sleep=facade.record_sleep, randint=lambda lo, hi: (lo + hi) / 2)
+def _adapter(
+    facade: FakeFacade,
+    *,
+    chrome: FakeChrome | None = None,
+    quota: DailyQuota | None = None,
+) -> BossBrowserAdapter:
+    return BossBrowserAdapter(
+        facade=facade,
+        chrome=chrome or FakeChrome(),
+        quota=quota,
+        sleep=facade.record_sleep,
+        randint=lambda lo, hi: (lo + hi) / 2,
+    )
+
+
+class FakeChrome:
+    """记录「打开/关闭浏览器」的时刻；`log` 传入门面的动作表以比较先后顺序。"""
+
+    def __init__(self, log: list[tuple[str, Any]] | None = None, *, ready: bool = True) -> None:
+        self.log = log if log is not None else []
+        self.ready_result = ready
+        self.opens = self.closes = 0
+
+    def open(self) -> bool:
+        self.opens += 1
+        self.log.append(("chrome_open", None))
+        return self.ready_result
+
+    def close(self) -> None:
+        self.closes += 1
+        self.log.append(("chrome_close", None))
+
+    def is_ready(self) -> bool:
+        return self.ready_result
 
 
 # ── build_row（纯函数）────────────────────────────────────────────────────────
@@ -383,8 +416,96 @@ async def test_adapter_reports_unavailable_when_bosshunter_is_not_installed(monk
 
     monkeypatch.setattr(boss_browser, "_BOSSHUNTER_AVAILABLE", False)
     monkeypatch.setattr(boss_browser, "_bosshunter_facade", _must_not_build)
+    chrome = FakeChrome()
     with pytest.raises(SourceUnavailable, match="采集浏览器不可用"):
-        await BossBrowserAdapter(sleep=lambda _s: None).fetch(_target())
+        await BossBrowserAdapter(sleep=lambda _s: None, chrome=chrome).fetch(_target())
+    assert chrome.opens == 0, "依赖缺失时不得启动浏览器"
+
+
+# ── S3：Chrome 会话与当日上限 ─────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_fetch_opens_chrome_before_the_browser_and_closes_it_afterwards() -> None:
+    facade = FakeFacade(results=_ok_sequence([LIST_ITEM], second_page=False))
+    chrome = FakeChrome(log=facade.actions)
+
+    rows = await _adapter(facade, chrome=chrome).fetch(_target(max_pages=1))
+
+    assert len(rows) == 1
+    kinds = [kind for kind, _ in facade.actions]
+    assert kinds.index("chrome_open") < kinds.index("ready"), "浏览器就绪之前 Chrome 必须已经启动"
+    assert kinds[-1] == "chrome_close", "采集结束后必须关闭采集会话"
+    assert (chrome.opens, chrome.closes) == (1, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "results, error",
+    [
+        ([json.dumps({"risk": "captcha", "evidence": "u"})] * 2, SourceBlocked),  # 风控停止
+        ([json.dumps({"risk": None}), "<html>"], SourceUnavailable),  # 页面解析失败
+    ],
+)
+async def test_fetch_closes_chrome_even_when_collection_fails(results: list, error: type) -> None:
+    facade = FakeFacade(results=results)
+    chrome = FakeChrome()
+    with pytest.raises(error):
+        await _adapter(facade, chrome=chrome).fetch(_target())
+    assert (chrome.opens, chrome.closes) == (1, 1), "出错时同样必须关闭采集会话"
+
+
+@pytest.mark.asyncio
+async def test_fetch_raises_unavailable_when_chrome_cannot_start() -> None:
+    facade = FakeFacade(results=_ok_sequence([LIST_ITEM]))
+    chrome = FakeChrome(ready=False)
+    with pytest.raises(SourceUnavailable, match="Chrome"):
+        await _adapter(facade, chrome=chrome).fetch(_target())
+    assert facade.actions == [], "Chrome 起不来时不得触碰浏览器门面"
+    assert chrome.closes == 1, "打开失败也要走一次关闭，保证不留下占用"
+
+
+def _quota(tmp_path, limit: int) -> DailyQuota:
+    return DailyQuota(tmp_path / "quota.json", limit=limit, today=lambda: "2026-12-09")
+
+
+@pytest.mark.asyncio
+async def test_fetch_stops_opening_detail_pages_once_the_daily_cap_is_used_up(tmp_path) -> None:
+    items = [{**LIST_ITEM, "url": f"/job_detail/j{i}.html"} for i in range(4)]
+    facade = FakeFacade(results=_ok_sequence(items, second_page=False))
+
+    rows = await _adapter(facade, quota=_quota(tmp_path, 2)).fetch(_target(max_pages=1))
+
+    assert len(rows) == 2, "上限 2 条：只打开 2 个详情页，已抓到的照常返回"
+    detail_opens = [a for a in facade.actions if a[0] == "new_tab" and "job_detail" in str(a[1])]
+    detail_navs = [a for a in facade.actions if a[0] == "navigate" and "job_detail" in str(a[1])]
+    assert len(detail_opens) + len(detail_navs) == 2, "到达上限后不得再打开任何详情页"
+    assert sorted(facade.opened_tabs()) == sorted(a for kind, a in facade.actions if kind == "close_tab")
+
+
+@pytest.mark.asyncio
+async def test_fetch_raises_unavailable_when_the_daily_cap_is_already_exhausted(tmp_path) -> None:
+    quota = _quota(tmp_path, 1)
+    assert quota.take() is True  # 当天的额度已被上一次任务用完
+    facade = FakeFacade(results=_ok_sequence([LIST_ITEM]))
+
+    with pytest.raises(SourceUnavailable, match="当日采集上限") as caught:
+        await _adapter(facade, quota=quota).fetch(_target())
+
+    assert "1" in str(caught.value)
+    assert not [a for a in facade.actions if a[0] == "new_tab"], "没有额度时不得打开任何页面"
+
+
+@pytest.mark.asyncio
+async def test_each_detail_page_costs_exactly_one_quota_unit(tmp_path) -> None:
+    items = [{**LIST_ITEM, "url": f"/job_detail/j{i}.html"} for i in range(3)]
+    facade = FakeFacade(results=_ok_sequence(items, second_page=False))
+    quota = _quota(tmp_path, 10)
+
+    await _adapter(facade, quota=quota).fetch(_target(max_pages=1))
+
+    assert quota.used() == 3, "每打开一个详情页计 1 次；列表页不计"
+    assert json.loads((tmp_path / "quota.json").read_text(encoding="utf-8"))["used"] == 3
 
 
 def test_default_facade_is_wired_to_bosshunter() -> None:
@@ -410,7 +531,9 @@ async def test_fetch_does_not_block_the_event_loop() -> None:
 
     heartbeat = asyncio.create_task(ticker())
     try:
-        adapter = BossBrowserAdapter(facade=facade, sleep=time.sleep, randint=lambda lo, hi: 0.2)
+        adapter = BossBrowserAdapter(
+            facade=facade, chrome=FakeChrome(), sleep=time.sleep, randint=lambda lo, hi: 0.2
+        )
         await adapter.fetch(_target())
     finally:
         heartbeat.cancel()

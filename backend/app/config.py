@@ -203,6 +203,14 @@ class Settings(BaseSettings):
     )
     collect_min_description_chars: int = 40
     collect_quality_mode: str = "rule"
+    # ── 浏览器采集（boss_browser，2026-12-09，S3）─────────────────────────────
+    # 只在开发机/宿主机运行：采集开始时按需拉起一个带调试端口的 Chrome，结束后关闭。
+    collect_browser_daily_cap: int = 300  # 每天最多打开多少个岗位详情页（列表页不计）
+    collect_browser_port: int = 9222
+    collect_browser_chrome_path: str = ""  # 留空 = 自动查找常见安装位置
+    collect_browser_profile_dir: str = "./.chrome-profile"  # 采集专用配置目录（登录态保存在这里）
+    collect_browser_state_file: str = "./.state/boss_browser_quota.json"  # 当日计数，跨进程共享
+    collect_browser_start_timeout_s: float = 20.0
     industry_report_min_samples: int = 10
     # 登录态只从环境变量读取；不落库、不写日志、不自动续期。
     boss_cookie: str = ""

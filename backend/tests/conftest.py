@@ -598,3 +598,27 @@ def remove_test_accounts():
             f"已删除 {removed} 个测试期间注册的账号（用户编号：{leftovers[:10]}{'…' if len(leftovers) > 10 else ''}）",
             stacklevel=1,
         )
+
+
+# ── 浏览器采集的当日额度隔离（2026-12-09，S3）────────────────────────────────
+# 背景：浏览器采集适配器默认把「今天打开了多少个岗位详情页」记在
+# backend/.state/boss_browser_quota.json。单测里不指定额度对象就会读写这个真实文件，
+# 跑几轮测试就把当天 300 的额度吃光（实测一次就消耗了 103）。
+# 做法：所有测试统一把额度文件指到临时目录；测试结束后临时目录由 pytest 清理。
+
+
+@pytest.fixture(scope="session", autouse=True)
+def isolate_collect_browser_quota(tmp_path_factory):
+    from app.config import get_settings
+    from app.core.job_agent.collect import browser as collect_browser
+    from pytest import MonkeyPatch
+
+    state_file = str(tmp_path_factory.mktemp("collect_browser_state") / "quota.json")
+    patch = MonkeyPatch()
+    patch.setattr(
+        collect_browser,
+        "get_settings",
+        lambda: get_settings().model_copy(update={"collect_browser_state_file": state_file}),
+    )
+    yield
+    patch.undo()

@@ -11,6 +11,10 @@ BossHunter 在这里只是**库**：复用它的浏览器门面（Chrome + 本�
 
 数据边界：只保留岗位字段；BossHunter 为打招呼采集的 HR 姓名/职位/活跃状态在
 `build_row` 阶段丢弃，不进 `raw_payload`。
+
+浏览器与额度（S3）：每次采集开始时按需启动采集专用 Chrome，结束后关闭（出错也关）；
+每打开一个岗位详情页消耗 1 个当日额度，额度用完即停止，已抓到的数据照常返回，
+停止原因写在 `stop_reason`。
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from urllib.parse import quote
 from loguru import logger
 
 from app.core.job_agent.collect.adapters.registry import register_source
+from app.core.job_agent.collect.browser import DailyQuota, DebugChrome, default_daily_quota, default_debug_chrome
 from app.core.job_agent.collect.salary import parse_salary
 from app.core.job_agent.collect.types import CollectTarget, RawJobRow, SourceBlocked, SourceUnavailable
 
@@ -213,18 +218,36 @@ class BossBrowserAdapter:
         self,
         *,
         facade: BrowserFacade | None = None,
+        chrome: DebugChrome | None = None,
+        quota: DailyQuota | None = None,
         sleep: Callable[[float], None] = time.sleep,
         randint: Callable[[int, int], int] = random.SystemRandom().randint,
     ) -> None:
         self._facade = facade
+        self._chrome = chrome
+        self._quota = quota
         self.sleep = sleep
         self.randint = randint
+        #: 最近一次采集提前停止的原因（例如当日额度用完）；正常结束为 None。
+        self.stop_reason: str | None = None
 
     @property
     def facade(self) -> BrowserFacade:
         if self._facade is None:
             self._facade = _bosshunter_facade()
         return self._facade
+
+    @property
+    def chrome(self) -> DebugChrome:
+        if self._chrome is None:
+            self._chrome = default_debug_chrome()
+        return self._chrome
+
+    @property
+    def quota(self) -> DailyQuota:
+        if self._quota is None:
+            self._quota = default_daily_quota()
+        return self._quota
 
     async def fetch(self, target: CollectTarget) -> list[RawJobRow]:
         # BossHunter 的浏览器门面是同步的：放进线程，避免卡住事件循环。
@@ -235,6 +258,18 @@ class BossBrowserAdapter:
             raise SourceUnavailable(
                 "采集浏览器不可用：需要在开发机安装 Chrome 与 BossHunter 依赖（见 scripts/dev/setup-host-backend.ps1）"
             )
+        try:
+            if not self.chrome.open():
+                raise SourceUnavailable("采集 Chrome 未能启动，请检查 Chrome 安装与调试端口设置")
+            return self._collect_with_browser(target)
+        finally:
+            # 无论成功、风控停止还是解析失败，都结束这次浏览器使用。
+            self.chrome.close()
+
+    def _quota_exhausted(self) -> str:
+        return f"已达当日采集上限（{self.quota.limit} 条岗位详情），今天不再采集，明天自动恢复"
+
+    def _collect_with_browser(self, target: CollectTarget) -> list[RawJobRow]:
         if not self.facade.ready():
             raise SourceUnavailable(
                 "采集浏览器不可用：需要在开发机安装 Chrome 与 BossHunter 依赖（见 scripts/dev/setup-host-backend.ps1）"
@@ -256,6 +291,9 @@ class BossBrowserAdapter:
         seen: set[str] = set()
         worker = detail_tab = None
         try:
+            if self.quota.exhausted():
+                # 一开始就没有额度：直接报原因，连搜索页都不打开。
+                raise SourceUnavailable(self._quota_exhausted())
             worker = self.facade.new_tab(search_url, background=True)
             if not worker:
                 raise SourceUnavailable("无法打开 BOSS 搜索页")
@@ -276,6 +314,10 @@ class BossBrowserAdapter:
                     break
                 for item in fresh:
                     seen.add(item["url"])
+                    if not self.quota.take():  # 每打开一个详情页消耗 1 个当日额度
+                        self.stop_reason = self._quota_exhausted()
+                        logger.warning("BOSS browser collect stopped early | {}", self.stop_reason)
+                        return rows
                     detail_url = f"{BOSS_HOST}{item['url']}"
                     if detail_tab is None:
                         detail_tab = self.facade.new_tab(detail_url, background=True)
