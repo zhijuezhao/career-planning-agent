@@ -1,5 +1,6 @@
 import asyncio
 import io
+import shutil
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -121,6 +122,43 @@ def _max_id(table: str) -> int:
             )
 
     return asyncio.run(_run())
+
+
+async def _delete_import_jobs_after(boundary: int) -> list[int]:
+    """删掉编号大于 boundary 的导入任务，返回被删的任务编号。
+
+    `data_import_jobs` 没有任何子表引用它，可以直接删。
+    """
+    async with _probe_session_factory() as session:
+        job_ids = (
+            await session.execute(
+                text("SELECT id FROM data_import_jobs WHERE id > :b"), {"b": boundary}
+            )
+        ).scalars().all()
+        await session.execute(text("DELETE FROM data_import_jobs WHERE id > :b"), {"b": boundary})
+        await session.commit()
+        return [int(job_id) for job_id in job_ids]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _remove_import_jobs_and_files():
+    """清理本模块产生的导入任务与文件（2026-12-09）。
+
+    本模块每个用例都通过上传接口建一条导入任务，此前除「停在切片闸门」的那一类外
+    从不删除：整组跑一次 `data_import_jobs` 多 21 行，`uploads/import` 多一批文件。
+
+    以模块开始时的最大任务编号为界，结束后删除界线之后的任务（即本模块新建的），
+    并删掉它们对应的上传文件 `<job_id>_*` 与切片目录。
+    """
+    boundary = _max_id("data_import_jobs")
+    yield
+    job_ids = asyncio.run(_delete_import_jobs_after(boundary))
+    for job_id in job_ids:
+        for stale in import_module.UPLOAD_DIR.glob(f"{job_id}_*"):
+            stale.unlink()
+        shutil.rmtree(import_module._slice_dir(job_id), ignore_errors=True)
+    remaining = _max_id("data_import_jobs")
+    assert remaining <= boundary, f"本模块新建的导入任务未被清理（最大编号 {remaining}）"
 
 
 async def _noop_persist(state: dict) -> dict:
