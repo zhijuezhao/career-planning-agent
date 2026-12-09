@@ -9,7 +9,7 @@ import pytest_asyncio
 from app.config import get_settings
 from app.infrastructure.database import get_db
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import bindparam, delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -505,7 +505,7 @@ async def _restore_llm_config(snapshot: list[tuple]) -> list[str]:
                 )
                 notes.append(
                     f"{table.name}.{key}={row[key]} "
-                    + (f"被删除 → 已写回" if now is None else f"被修改（{', '.join(changed)}）→ 已还原")
+                    + ("被删除 → 已写回" if now is None else f"被修改（{', '.join(changed)}）→ 已还原")
                 )
         await session.commit()
     return notes
@@ -535,5 +535,66 @@ def protect_llm_config():
         invalidate_llm_registry()
         warnings.warn(
             "测试改动了真实的模型配置，已按会话开始时的快照还原：\n" + "\n".join(notes),
+            stacklevel=1,
+        )
+
+
+# ── 测试账号清理（2026-12-09）──────────────────────────────────────────────────
+# 背景：测试通过注册接口建的账号（admin_credentials / student_credentials /
+# authed_user / 各文件自己的 _create_user）此前从不删除，users 表每跑一次就多几个
+# （开发库一度 10 个账号里 9 个是测试遗留）。
+# 做法：会话开始时记下全部用户编号，结束时把**期间新增的账号**按外键顺序删掉。
+# 只删“本次会话新增”的行，会话前已存在的账号一律不动。
+
+
+async def _all_user_ids() -> set[int]:
+    async with test_session_factory() as session:
+        return set((await session.execute(text("SELECT id FROM users"))).scalars().all())
+
+
+async def _delete_users(user_ids: list[int]) -> int:
+    """删账号及其名下数据。
+
+    `chat_sessions.user_id`、`resumes.user_id`、`chat_messages.session_id` 是“有子记录
+    则拒绝删除”的外键，必须先删；其余子表由数据库的级联删除处理。
+    """
+    if not user_ids:
+        return 0
+    async with test_session_factory() as session:
+        for statement in (
+            "DELETE FROM chat_messages WHERE session_id IN "
+            "(SELECT id FROM chat_sessions WHERE user_id IN :ids)",
+            "DELETE FROM chat_sessions WHERE user_id IN :ids",
+            "DELETE FROM resumes WHERE user_id IN :ids",
+        ):
+            await session.execute(text(statement).bindparams(bindparam("ids", expanding=True)), {"ids": user_ids})
+        result = await session.execute(
+            text("DELETE FROM users WHERE id IN :ids").bindparams(bindparam("ids", expanding=True)), {"ids": user_ids}
+        )
+        await session.commit()
+        return int(result.rowcount or 0)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def remove_test_accounts():
+    """会话级兜底：测试期间新注册的账号，会话结束后全部删除。"""
+    import warnings
+
+    try:
+        before = asyncio.run(_all_user_ids())
+    except Exception as exc:  # noqa: BLE001 - 表不可用时不能阻塞测试
+        warnings.warn(f"测试账号清理未启用（读取 users 失败）：{exc}", stacklevel=1)
+        yield
+        return
+    yield
+    try:
+        leftovers = sorted(asyncio.run(_all_user_ids()) - before)
+        removed = asyncio.run(_delete_users(leftovers)) if leftovers else 0
+    except Exception as exc:  # noqa: BLE001 - 清理失败要让人看见，但不能盖掉用例结果
+        warnings.warn(f"测试账号清理失败，users 表可能遗留测试账号，请检查：{exc}", stacklevel=1)
+        return
+    if leftovers:
+        warnings.warn(
+            f"已删除 {removed} 个测试期间注册的账号（用户编号：{leftovers[:10]}{'…' if len(leftovers) > 10 else ''}）",
             stacklevel=1,
         )
