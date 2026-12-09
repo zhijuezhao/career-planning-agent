@@ -108,3 +108,7 @@ docs/本地运行自动说明.md
 
 # Local A/B comparison sandbox: excluded from VCS, isolated from production code
 /ab_test/
+
+# 浏览器采集：采集专用 Chrome 配置目录与当日额度计数（含登录态，不进版本库）
+backend/.chrome-profile/
+backend/.state/
