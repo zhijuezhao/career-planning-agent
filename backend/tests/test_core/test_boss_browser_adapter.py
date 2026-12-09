@@ -1,0 +1,476 @@
+"""boss_browser 适配器：只靠假浏览器验证合同，不连真实站点。
+
+每个用例对应一个必须能被证伪的错误实现：
+- HR 字段泄漏进 raw_payload；
+- 风控信号出现后仍继续翻页/打开详情；
+- 浏览器不可用时仍然去开标签页；
+- 缺 URL / 缺 JD 的行被写入；
+- 行数超过 max_items、翻页间隔不在人类范围内；
+- 采集结束后标签页没有关闭。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import Any
+
+import pytest
+from app.core.job_agent.collect.adapters import boss_browser
+from app.core.job_agent.collect.adapters.boss_browser import (
+    BossBrowserAdapter,
+    BrowserFacade,
+    build_row,
+)
+from app.core.job_agent.collect.adapters.registry import get_source
+from app.core.job_agent.collect.types import CollectTarget, SourceBlocked, SourceUnavailable
+
+LIST_ITEM = {
+    "title": "前端开发工程师",
+    "salary": "15-25K",
+    "experience": "3-5年",
+    "education": "本科",
+    "tags": ["3-5年", "本科"],
+    "company": "示例科技",
+    "location": "广州·天河区",
+    "url": "/job_detail/abc123.html",
+}
+DETAIL = {
+    "title": "前端开发工程师",
+    "salary": "15-25K",
+    "experience": "3-5年",
+    "education": "本科",
+    "jd": "负责 Web 前端开发，熟悉 React，本科及以上学历。" * 3,
+    "company": "示例科技",
+    "company_size": "100-499人",
+    "company_industry": "互联网",
+    "recruitment_type": "experienced",
+    "hr_name": "张三",
+    "hr_title": "招聘经理",
+    "hr_active": "在线",
+    "url": "/job_detail/abc123.html",
+}
+
+
+class FakeFacade(BrowserFacade):
+    """按调用顺序返回预设的 evaluate 结果，并记录所有浏览器动作。"""
+
+    def __init__(
+        self,
+        *,
+        ready: bool = True,
+        results: list[Any] | None = None,
+        tab_results: list[str | None] | None = None,
+        with_scroll: bool = False,
+    ):
+        self.is_ready = ready
+        self.results = list(results or [])
+        self.tab_results = list(tab_results or [])
+        self.actions: list[tuple[str, Any]] = []
+        self.tabs: list[str] = []  # new_tab 实际返回的标签编号（开不出来返回 None 的不计）
+        self.delays: list[float] = []
+        super().__init__(
+            ready=lambda: self._ready(),
+            new_tab=lambda url, background=False: self._new_tab(url),
+            navigate=lambda target, url: self._navigate(target, url),
+            evaluate=lambda target, expression, timeout=30: self._evaluate(target, expression),
+            wait_for_load=lambda target, timeout=10: True,
+            close_tab=lambda target: self._close(target),
+            scroll=self._scroll if with_scroll else None,
+        )
+
+    def _ready(self) -> bool:
+        self.actions.append(("ready", None))
+        return self.is_ready
+
+    def _new_tab(self, url: str) -> str | None:
+        self.actions.append(("new_tab", url))
+        tab = self.tab_results.pop(0) if self.tab_results else f"tab{len(self.actions)}"
+        if tab:
+            self.tabs.append(tab)
+        return tab
+
+    def _scroll(self, target: str, y: int = 0, direction: str = "") -> bool:
+        self.actions.append(("scroll", (target, direction)))
+        return True
+
+    def _navigate(self, target: str, url: str) -> bool:
+        self.actions.append(("navigate", (target, url)))
+        return True
+
+    def _evaluate(self, target: str, expression: str) -> Any:
+        self.actions.append(("evaluate", expression[:24]))
+        return self.results.pop(0) if self.results else None
+
+    def _close(self, target: str) -> bool:
+        self.actions.append(("close_tab", target))
+        return True
+
+    def opened_tabs(self) -> list[str]:
+        """新开的标签页编号（不含关闭记录）。"""
+        return list(self.tabs)
+
+    def record_sleep(self, seconds: float) -> None:
+        self.delays.append(seconds)
+
+
+def _ok_sequence(items: list[dict], detail: dict | None = None, second_page: bool = True) -> list[Any]:
+    """一次正常采集的 evaluate 返回序列：风险检测 → 列表 → (风险检测 → 详情) * n。
+
+    `second_page=True` 时追加第 2 页：非滚动列表、无风险、没有新岗位。
+    """
+    seq: list[Any] = [json.dumps({"risk": None}), json.dumps(items)]
+    for _ in items:
+        seq.append(json.dumps({"risk": None}))
+        seq.append(json.dumps(detail or DETAIL))
+    if second_page:
+        seq += [False, json.dumps({"risk": None}), json.dumps([])]
+    return seq
+
+
+def _target(**overrides: Any) -> CollectTarget:
+    base = {"task_id": 1, "industry_code": "internet_it", "title": "前端", "max_items": 10, "max_pages": 2}
+    return CollectTarget(**{**base, **overrides})
+
+
+def _adapter(facade: FakeFacade) -> BossBrowserAdapter:
+    return BossBrowserAdapter(facade=facade, sleep=facade.record_sleep, randint=lambda lo, hi: (lo + hi) / 2)
+
+
+# ── build_row（纯函数）────────────────────────────────────────────────────────
+
+
+def test_build_row_maps_fields_and_drops_hr_info() -> None:
+    row = build_row(LIST_ITEM, DETAIL, target=_target(), keyword="前端", city_code="101280100")
+
+    assert row is not None
+    assert row.source_url == "https://www.zhipin.com/job_detail/abc123.html"
+    assert row.source_domain == "www.zhipin.com"
+    assert (row.salary_min_monthly, row.salary_max_monthly) == (15000, 25000)
+    assert row.city == "广州"
+    assert row.company == "示例科技"
+    assert row.industry_code == "internet_it"
+    assert row.employment_type == "全职"
+    leaked = {key for key in row.raw_payload if key.startswith("hr_")}
+    assert leaked == set(), f"HR 字段不得入库: {leaked}"
+    assert row.raw_payload["adapter"] == "boss_browser"
+    assert row.raw_payload["source_keyword"] == "前端"
+
+
+def test_build_row_marks_internship_from_title_or_tags() -> None:
+    intern = {**LIST_ITEM, "title": "前端实习生"}
+    row = build_row(intern, {**DETAIL, "title": "前端实习生"}, target=_target(), keyword="x", city_code="1")
+    assert row is not None and row.employment_type == "实习"
+
+
+@pytest.mark.parametrize(
+    ("item_patch", "detail_patch"),
+    [
+        ({"url": ""}, {"url": ""}),
+        ({"url": "https://evil.example.com/job_detail/x.html"}, {}),
+        ({"url": "/user/recommend.html"}, {}),
+        ({}, {"jd": ""}),
+        ({"title": ""}, {"title": ""}),
+        ({"company": ""}, {"company": ""}),
+    ],
+)
+def test_build_row_rejects_rows_missing_url_jd_or_identity(item_patch: dict, detail_patch: dict) -> None:
+    item = {**LIST_ITEM, **item_patch}
+    detail = {**DETAIL, **detail_patch}
+    assert build_row(item, detail, target=_target(), keyword="x", city_code="1") is None
+
+
+def test_build_row_never_keeps_undecodable_salary() -> None:
+    # \ue100 起的私有区字符不在 BOSS 静态数字表（\ue031–\ue03a）里，模拟字体没解开
+    item = {**LIST_ITEM, "salary": "\ue100\ue101-\ue102K"}
+    row = build_row(item, {**DETAIL, "salary": "\ue100\ue101-\ue102K"}, target=_target(), keyword="x", city_code="1")
+    assert row is not None
+    assert row.salary is None and row.salary_min_monthly is None
+    assert row.raw_payload.get("salary_undecoded") is True
+
+
+# ── fetch（用假浏览器）───────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_fetch_returns_rows_closes_tabs_and_sleeps_like_a_human() -> None:
+    second = {**LIST_ITEM, "url": "/job_detail/def456.html", "title": "前端开发"}
+    no_url = {**LIST_ITEM, "url": ""}
+    # no_url 在列表阶段就被过滤、不会打开详情页，所以详情序列只按 2 个有效岗位准备
+    results = _ok_sequence([LIST_ITEM, second])
+    results[1] = json.dumps([LIST_ITEM, second, no_url])
+    facade = FakeFacade(results=results)
+
+    rows = await _adapter(facade).fetch(_target())
+
+    assert [row.source_url.rsplit("/", 1)[-1] for row in rows] == ["abc123.html", "def456.html"]
+    # 共 4 次等待：第 1 页列表、2 个详情、第 2 页列表
+    list_delays = [delay for delay in facade.delays if 3 <= delay <= 6]
+    detail_delays = [delay for delay in facade.delays if 8 <= delay <= 20]
+    assert len(facade.delays) == 4, facade.delays
+    assert len(list_delays) == 2, facade.delays  # 列表页 3–6 秒
+    assert len(detail_delays) == 2, facade.delays  # 详情页 8–20 秒
+    assert len(facade.delays) == len(list_delays) + len(detail_delays), "不允许出现范围外的等待"
+    opened = facade.opened_tabs()
+    closed = [a for kind, a in facade.actions if kind == "close_tab"]
+    assert opened and sorted(opened) == sorted(closed), "自己开的标签页必须全部关闭"
+
+
+@pytest.mark.asyncio
+async def test_fetch_respects_max_items() -> None:
+    items = [{**LIST_ITEM, "url": f"/job_detail/j{i}.html"} for i in range(5)]
+    facade = FakeFacade(results=_ok_sequence(items))
+    rows = await _adapter(facade).fetch(_target(max_items=2))
+    assert len(rows) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("risk", "fragment"),
+    [
+        ("captcha", "验证码"),
+        ("login_required", "登录"),
+        ("rate_limit", "频繁"),
+        ("blocked", "拦截"),
+        ("something_new", "检测到风险"),  # 未知信号也必须停下来
+    ],
+)
+async def test_fetch_stops_immediately_on_risk_signal(risk: str, fragment: str) -> None:
+    # 搜索页一打开就出现风险信号；二次确认仍是同一信号才会停止
+    facade = FakeFacade(results=[json.dumps({"risk": risk, "evidence": "unit"})] * 2)
+    with pytest.raises(SourceBlocked, match=fragment) as caught:
+        await _adapter(facade).fetch(_target())
+    assert "unit" in str(caught.value), "失败原因里要带上页面证据，方便排查"
+    assert len(facade.delays) == 2 and facade.delays[-1] == 2.0, "风险信号要先等 2 秒再复查一次"
+    assert not [a for a in facade.actions if a[0] == "navigate" and "job_detail" in str(a[1])]
+    assert facade.opened_tabs() == ["tab2"]
+    assert ("close_tab", "tab2") in facade.actions
+
+
+@pytest.mark.asyncio
+async def test_fetch_stops_on_risk_signal_at_detail_page() -> None:
+    facade = FakeFacade(
+        results=[
+            json.dumps({"risk": None}),
+            json.dumps([LIST_ITEM]),
+            json.dumps({"risk": "captcha", "evidence": "unit"}),
+            json.dumps({"risk": "captcha", "evidence": "unit"}),
+        ]
+    )
+    with pytest.raises(SourceBlocked, match="验证码"):
+        await _adapter(facade).fetch(_target())
+    # 详情页风险出现后不得再解析详情
+    assert ("evaluate", boss_browser.JS_EXTRACT_DETAIL[:24]) not in facade.actions
+
+
+@pytest.mark.asyncio
+async def test_fetch_ignores_a_risk_signal_that_does_not_repeat() -> None:
+    # 首次检测到信号、二次确认消失：视为瞬时误报，继续采集
+    facade = FakeFacade(
+        results=[
+            json.dumps({"risk": "captcha", "evidence": "unit"}),
+            json.dumps({"risk": None}),
+            json.dumps([]),
+        ]
+    )
+    assert await _adapter(facade).fetch(_target()) == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_raises_unavailable_when_browser_not_ready() -> None:
+    facade = FakeFacade(ready=False)
+    with pytest.raises(SourceUnavailable, match="浏览器"):
+        await _adapter(facade).fetch(_target())
+    assert not [a for a in facade.actions if a[0] == "new_tab"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_raises_unavailable_when_list_cannot_be_parsed() -> None:
+    # 风险检测通过，但列表解析返回了非 JSON（页面结构变了）
+    facade = FakeFacade(results=[json.dumps({"risk": None}), "<html>not json</html>"])
+    with pytest.raises(SourceUnavailable, match="结构"):
+        await _adapter(facade).fetch(_target())
+    assert facade.opened_tabs() == ["tab2"]
+    assert ("close_tab", "tab2") in facade.actions
+
+
+@pytest.mark.asyncio
+async def test_fetch_returns_empty_when_search_has_no_jobs() -> None:
+    facade = FakeFacade(results=[json.dumps({"risk": None}), json.dumps([])])
+    assert await _adapter(facade).fetch(_target()) == []
+
+
+@pytest.mark.asyncio
+async def test_fetch_closes_tabs_even_when_detail_parse_crashes() -> None:
+    facade = FakeFacade(
+        results=[json.dumps({"risk": None}), json.dumps([LIST_ITEM]), json.dumps({"risk": None})]
+    )  # 详情结果缺失 → evaluate 返回 None
+    with pytest.raises(SourceUnavailable):
+        await _adapter(facade).fetch(_target())
+    assert sorted(facade.opened_tabs()) == sorted(a for kind, a in facade.actions if kind == "close_tab")
+
+
+def test_adapter_is_registered_under_boss_browser() -> None:
+    assert get_source("boss_browser").name == "boss_browser"
+
+
+# ── 边界：翻页上限、去重、滚动列表、标签页开不出来、依赖缺失 ─────────────────
+
+
+@pytest.mark.asyncio
+async def test_fetch_never_goes_beyond_max_pages() -> None:
+    facade = FakeFacade(results=_ok_sequence([LIST_ITEM], second_page=False))
+    await _adapter(facade).fetch(_target(max_pages=1))
+    navigations = [a for a in facade.actions if a[0] == "navigate"]
+    # 首个详情页是新开标签（不是跳转）；max_pages=1 时不得再请求第 2 页
+    assert navigations == []
+    assert ("new_tab", "https://www.zhipin.com/job_detail/abc123.html") in facade.actions
+    assert not any(a == ("evaluate", boss_browser.JS_IS_SCROLL_LIST[:24]) for a in facade.actions)
+
+
+@pytest.mark.asyncio
+async def test_fetch_does_not_revisit_a_url_repeated_on_later_pages() -> None:
+    # 第 2 页又返回了同一个岗位：不能再开一次详情
+    facade = FakeFacade(
+        results=[
+            *_ok_sequence([LIST_ITEM], second_page=False),
+            False,
+            json.dumps({"risk": None}),
+            json.dumps([LIST_ITEM]),
+        ]
+    )
+    rows = await _adapter(facade).fetch(_target())
+    assert len(rows) == 1
+    assert sum(1 for a in facade.actions if a[0] == "navigate" and "job_detail" in str(a[1])) == 0
+
+
+@pytest.mark.asyncio
+async def test_fetch_uses_scrolling_instead_of_page_url_for_scroll_lists() -> None:
+    # 滚动后适配器会调用一次站点自己的滚动脚本，所以预设里多放一个占位返回
+    facade = FakeFacade(
+        with_scroll=True,
+        results=_ok_sequence([LIST_ITEM], second_page=False) + [True, None, json.dumps({"risk": None}), json.dumps([])],
+    )
+    await _adapter(facade).fetch(_target())
+    assert not [a for a in facade.actions if a[0] == "navigate" and "page=2" in str(a[1])]
+    directions = [a[1][1] for a in facade.actions if a[0] == "scroll"]
+    assert directions == ["top", "bottom"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_raises_unavailable_when_search_tab_cannot_be_opened() -> None:
+    facade = FakeFacade(tab_results=[None], results=_ok_sequence([]))
+    with pytest.raises(SourceUnavailable, match="搜索页"):
+        await _adapter(facade).fetch(_target())
+    assert not [a for a in facade.actions if a[0] == "evaluate"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_closes_search_tab_when_detail_tab_cannot_be_opened() -> None:
+    facade = FakeFacade(tab_results=["tab_search", None], results=_ok_sequence([LIST_ITEM], second_page=False))
+    with pytest.raises(SourceUnavailable, match="详情页"):
+        await _adapter(facade).fetch(_target())
+    assert ("close_tab", "tab_search") in facade.actions
+
+
+@pytest.mark.asyncio
+async def test_adapter_reports_unavailable_when_bosshunter_is_not_installed(monkeypatch) -> None:
+    # 服务器环境：没装 BossHunter。不能在 import 处崩，不能报一条看不懂的导入错误，
+    # 也不能去构建/触碰浏览器。
+    def _must_not_build() -> BrowserFacade:
+        raise AssertionError("依赖缺失时不得构建浏览器门面")
+
+    monkeypatch.setattr(boss_browser, "_BOSSHUNTER_AVAILABLE", False)
+    monkeypatch.setattr(boss_browser, "_bosshunter_facade", _must_not_build)
+    with pytest.raises(SourceUnavailable, match="采集浏览器不可用"):
+        await BossBrowserAdapter(sleep=lambda _s: None).fetch(_target())
+
+
+def test_default_facade_is_wired_to_bosshunter() -> None:
+    import bosshunter.browser as bh
+
+    facade = boss_browser._bosshunter_facade()
+    assert facade.new_tab is bh.new_tab
+    assert facade.evaluate is bh.evaluate
+    assert facade.scroll is not None, "默认门面必须绑定滚动能力（滚动列表翻页要用）"
+
+
+@pytest.mark.asyncio
+async def test_fetch_does_not_block_the_event_loop() -> None:
+    # 浏览器门面是同步阻塞的：必须在别的线程里跑，否则整个后端在采集期间卡死
+    facade = FakeFacade(results=_ok_sequence([LIST_ITEM]))
+    ticks = 0
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    heartbeat = asyncio.create_task(ticker())
+    try:
+        adapter = BossBrowserAdapter(facade=facade, sleep=time.sleep, randint=lambda lo, hi: 0.2)
+        await adapter.fetch(_target())
+    finally:
+        heartbeat.cancel()
+    assert ticks >= 5, f"采集期间事件循环被卡住了（只跳了 {ticks} 次）"
+
+
+# ── build_row 的其余字段合同 ────────────────────────────────────────────────
+
+
+def test_build_row_truncates_title_and_joins_requirements() -> None:
+    item = {**LIST_ITEM, "title": "前" * 300}
+    row = build_row(item, {**DETAIL, "title": "前" * 300}, target=_target(), keyword="x", city_code="1")
+    assert row is not None
+    assert len(row.title) == 200
+    assert row.requirements == "经验：3-5年；学历：本科"
+
+
+def test_build_row_falls_back_to_search_city_when_location_is_empty() -> None:
+    row = build_row({**LIST_ITEM, "location": ""}, DETAIL, target=_target(city="深圳"), keyword="x", city_code="1")
+    assert row is not None and row.city == "深圳"
+
+
+@pytest.mark.parametrize(
+    ("patch", "expected"),
+    [
+        ({"tags": ["实习", "本科"]}, "实习"),
+        ({"recruitment_type": "intern"}, "实习"),
+        ({"recruitment_type": "campus"}, "全职"),
+    ],
+)
+def test_build_row_employment_type_rules(patch: dict, expected: str) -> None:
+    item = {**LIST_ITEM, **{k: v for k, v in patch.items() if k == "tags"}}
+    detail = {**DETAIL, **{k: v for k, v in patch.items() if k != "tags"}}
+    row = build_row(item, detail, target=_target(), keyword="x", city_code="1")
+    assert row is not None and row.employment_type == expected
+
+
+def test_build_row_accepts_absolute_zhipin_url_only() -> None:
+    ok = build_row(
+        {**LIST_ITEM, "url": "https://www.zhipin.com/job_detail/abs.html"},
+        DETAIL,
+        target=_target(),
+        keyword="x",
+        city_code="1",
+    )
+    assert ok is not None and ok.source_url == "https://www.zhipin.com/job_detail/abs.html"
+    assert (
+        build_row(
+            {**LIST_ITEM, "url": "http://www.zhipin.com/job_detail/x.html"},
+            DETAIL,
+            target=_target(),
+            keyword="x",
+            city_code="1",
+        )
+        is None
+    )
+
+
+def test_build_row_never_puts_hr_text_into_description() -> None:
+    row = build_row(LIST_ITEM, DETAIL, target=_target(), keyword="x", city_code="1")
+    assert row is not None
+    blob = json.dumps(row.raw_payload, ensure_ascii=False) + (row.description or "") + (row.requirements or "")
+    assert "张三" not in blob and "招聘经理" not in blob
