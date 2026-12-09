@@ -6,10 +6,50 @@ from app.domain.models.vector import JobMatchEmbedding
 from app.domain.services.job_persist_service import upsert_job_profile
 from app.main import app
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import bindparam, delete, func, select, text
 from tests.conftest import test_session_factory
 
 _ts = str(int(time.time()))
+
+
+# ── 测试数据清理（2026-12-09）─────────────────────────────────────────────────
+# 背景：TestJobsAPI 通过「新建岗位」接口造的岗位（每次运行 12 条左右，部分带向量行）
+# 此前从不删除，job_profiles 每跑一次就多一批「测试岗位_<时间戳>」。
+# 做法：模块开始前记下全部岗位编号，结束后把**期间新增**的岗位连同向量行删掉；
+# 模块前已存在的岗位一律不动。
+
+
+async def _job_profile_ids() -> set[int]:
+    async with test_session_factory() as session:
+        return set((await session.execute(text("SELECT id FROM job_profiles"))).scalars().all())
+
+
+async def _delete_job_profiles(job_ids: list[int]) -> None:
+    """`job_match_embeddings.job_profile_id` 是“有子记录则拒绝删除”的外键，必须先删；
+    行业关联、公司关联、匹配记录由数据库级联删除。"""
+    async with test_session_factory() as session:
+        await session.execute(
+            delete(JobMatchEmbedding).where(JobMatchEmbedding.job_profile_id.in_(job_ids))
+        )
+        await session.execute(
+            text("DELETE FROM job_profiles WHERE id IN :ids").bindparams(
+                bindparam("ids", expanding=True)
+            ),
+            {"ids": job_ids},
+        )
+        await session.commit()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def remove_test_job_profiles():
+    """模块级兜底：测试期间新建的岗位，模块结束后全部删除。"""
+    before = asyncio.run(_job_profile_ids())
+    yield
+    new_ids = sorted(asyncio.run(_job_profile_ids()) - before)
+    if new_ids:
+        asyncio.run(_delete_job_profiles(new_ids))
+    left = sorted(asyncio.run(_job_profile_ids()) - before)
+    assert not left, f"本模块新建的岗位未被清理：{left[:10]}"
 
 
 @pytest.fixture(scope="module")
