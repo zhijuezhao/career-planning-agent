@@ -28,12 +28,15 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
+from app.config import get_settings
 from app.core.job_agent.collect.adapters.registry import register_source
 from app.core.job_agent.collect.browser import DailyQuota, DebugChrome, default_daily_quota, default_debug_chrome
+from app.core.job_agent.collect.browser.cdp import cookies_for_domain
 from app.core.job_agent.collect.browser.cities import NATIONWIDE_CITY_CODE, city_code
 from app.core.job_agent.collect.browser.driver import CdpDriver
 from app.core.job_agent.collect.browser.font_decode import decode_text, has_private_glyphs
@@ -298,6 +301,34 @@ class BossBrowserAdapter:
             self.driver.close()
             self.chrome.close()
 
+    def _inject_login_state(self) -> int:
+        """把登录态注入浏览器，返回写入条数。
+
+        BOSS 的登录 Cookie 是**会话 Cookie**：浏览器一退出就丢，靠"导入一次写进 profile"
+        活不过下一次任务（真机复现：导入后自检能读到 15 个岗位，下一个任务却直接判登录失效）。
+        所以每次开浏览器都按文件注入一次；文件不存在就照常采集（宿主已登录时不影响）。
+        """
+        path = Path(get_settings().collect_browser_cookie_file).expanduser()
+        if not path.is_file():
+            return 0
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("登录态文件读取失败，本次不注入 | path={} | error={}", path, exc)
+            return 0
+        cookies = data.get("cookies") if isinstance(data, dict) else data
+        if not isinstance(cookies, list):
+            return 0
+        cleaned = cookies_for_domain([item for item in cookies if isinstance(item, dict)])
+        if not cleaned:
+            return 0
+        injected = self.driver.set_cookies(cleaned) if self.driver is not None else 0
+        if injected:
+            logger.info("已注入登录态 | 条数={}/{} | 文件={}", injected, len(cleaned), path)
+        else:
+            logger.warning("登录态注入失败（仍按浏览器现有登录状态采集）| 条数={}", len(cleaned))
+        return injected
+
     def _quota_exhausted(self) -> str:
         return f"已达当日采集上限（{self.quota.limit} 条岗位详情），今天不再采集，明天自动恢复"
 
@@ -307,6 +338,7 @@ class BossBrowserAdapter:
                 f"采集浏览器不可用：调试端口 {self.driver.port} 上没有 Chrome 调试端点"
                 "（确认浏览器已启动，或该端口被别的程序占用）"
             )
+        self._inject_login_state()
         code = city_code(target.city)
         if code is None:
             code = NATIONWIDE_CITY_CODE

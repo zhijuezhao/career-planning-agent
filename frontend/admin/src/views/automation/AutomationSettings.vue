@@ -148,7 +148,8 @@ onMounted(load)
         <el-form-item label="采集源">
           <el-select v-model="form.source_type" style="width: 100%">
             <el-option label="实习僧" value="shixiseng" />
-            <el-option label="BossHunter（BOSS/智联 sidecar）" value="bosshunter" />
+            <el-option label="BOSS 直聘（浏览器采集，需先导入登录态）" value="boss_browser" />
+            <el-option label="智联招聘" value="zhaopin" />
           </el-select>
         </el-form-item>
         <el-form-item label="行业"><el-input v-model="form.industry" /></el-form-item>

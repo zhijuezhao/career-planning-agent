@@ -19,6 +19,32 @@ from app.schemas.automation import (
 
 router = APIRouter()
 
+#: 采集源在管理端的展示名（没写的就用适配器名）。
+SOURCE_LABELS = {
+    "shixiseng": "实习僧",
+    "boss": "BOSS 直聘（接口）",
+    "zhaopin": "智联招聘",
+    "boss_browser": "BOSS 直聘（浏览器，需登录态）",
+}
+
+
+@router.get("/sources")
+async def list_sources(current_user: User = Depends(require_admin)):
+    """调度可选的采集源：前端下拉直接用这个，别在前端写死一份。"""
+    from app.core.job_agent.collect.adapters.registry import available_sources
+
+    return {
+        "sources": [
+            {
+                "name": name,
+                "label": SOURCE_LABELS.get(name, name),
+                "requires_browser": name == "boss_browser",
+                "requires_login": name == "boss_browser",
+            }
+            for name in available_sources()
+        ]
+    }
+
 
 @router.get("/schedules", response_model=AutomationScheduleListResponse)
 async def list_schedules(
@@ -46,6 +72,9 @@ async def create_schedule(
         row = await automation_service.create_schedule(db, **data.model_dump())
         await db.commit()
         await db.refresh(row)
+    except ValueError as exc:  # 采集源没注册：这是用户填错，返回 400 而不是 409
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - 唯一键/字段错误返回 409
         await db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -67,7 +96,9 @@ async def update_schedule(
         await db.refresh(row)
     except ValueError as exc:
         await db.rollback()
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        # 采集源填错是用户输入问题（400）；调度不存在才是 404。
+        code = 400 if "未知采集源" in str(exc) else 404
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
     return AutomationScheduleResponse.model_validate(row)
 
 

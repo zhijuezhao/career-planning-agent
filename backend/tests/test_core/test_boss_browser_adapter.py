@@ -672,6 +672,99 @@ async def test_each_detail_page_costs_exactly_one_quota_unit(tmp_path) -> None:
     assert json.loads((tmp_path / "quota.json").read_text(encoding="utf-8"))["used"] == 3
 
 
+class FakeDriver:
+    """只记录 Cookie 注入的假驱动（真驱动要连 Chrome，单测不碰）。"""
+
+    port = 9222
+
+    def __init__(self, log: list[tuple[str, Any]] | None = None) -> None:
+        self.cookies: list[dict] = []
+        self.log = log if log is not None else []
+        self.closed = 0
+
+    def set_cookies(self, cookies: list[dict]) -> int:
+        self.cookies.extend(cookies)
+        self.log.append(("inject_cookies", len(cookies)))
+        return len(cookies)
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+def _cookie_file(tmp_path, cookies: list[dict]) -> str:
+    path = tmp_path / "boss_cookies.json"
+    path.write_text(json.dumps({"cookies": cookies}, ensure_ascii=False), encoding="utf-8")
+    return str(path)
+
+
+def _settings_with_cookie_file(path: str):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(collect_browser_cookie_file=path)
+
+
+def test_login_state_is_injected_from_the_cookie_file(tmp_path, monkeypatch) -> None:
+    """BOSS 登录 Cookie 是会话 Cookie：浏览器重启就丢，所以每次任务都要注入一次。"""
+    path = _cookie_file(
+        tmp_path,
+        [
+            {"name": "bst", "value": "session", "domain": ".zhipin.com", "path": "/"},
+            {"name": "wt2", "value": "session", "domain": "www.zhipin.com", "path": "/"},
+            {"name": "other", "value": "x", "domain": ".example.com", "path": "/"},
+        ],
+    )
+    monkeypatch.setattr(boss_browser, "get_settings", lambda: _settings_with_cookie_file(path))
+    driver = FakeDriver()
+    adapter = BossBrowserAdapter(facade=FakeFacade(), chrome=FakeChrome(), driver=driver)
+
+    assert adapter._inject_login_state() == 2, "只搬 BOSS 自己的 Cookie，别把别的站点登录态一起写进去"
+    assert [c["name"] for c in driver.cookies] == ["bst", "wt2"]
+
+
+def test_login_state_is_skipped_when_the_file_is_missing(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        boss_browser,
+        "get_settings",
+        lambda: _settings_with_cookie_file(str(tmp_path / "nope.json")),
+    )
+    driver = FakeDriver()
+    adapter = BossBrowserAdapter(facade=FakeFacade(), chrome=FakeChrome(), driver=driver)
+
+    assert adapter._inject_login_state() == 0
+    assert driver.cookies == [], "没有文件就不注入，宿主已登录的场景照常能采集"
+
+
+def test_a_broken_login_file_does_not_break_collection(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "boss_cookies.json"
+    path.write_text("{这不是 JSON", encoding="utf-8")
+    monkeypatch.setattr(boss_browser, "get_settings", lambda: _settings_with_cookie_file(str(path)))
+    driver = FakeDriver()
+    adapter = BossBrowserAdapter(facade=FakeFacade(), chrome=FakeChrome(), driver=driver)
+
+    assert adapter._inject_login_state() == 0, "坏文件只跳过注入，不能把整次采集打断"
+
+
+@pytest.mark.asyncio
+async def test_collect_injects_login_state_before_opening_the_search_page(tmp_path, monkeypatch) -> None:
+    path = _cookie_file(tmp_path, [{"name": "bst", "value": "s", "domain": ".zhipin.com", "path": "/"}])
+    monkeypatch.setattr(boss_browser, "get_settings", lambda: _settings_with_cookie_file(path))
+    facade = FakeFacade(results=_ok_sequence([LIST_ITEM], second_page=False))
+    driver = FakeDriver(log=facade.actions)
+
+    rows = await BossBrowserAdapter(
+        facade=facade,
+        chrome=FakeChrome(),
+        driver=driver,
+        sleep=facade.record_sleep,
+        randint=lambda lo, hi: (lo + hi) / 2,
+    ).fetch(_target(max_pages=1))
+
+    assert len(rows) == 1
+    kinds = [kind for kind, _v in facade.actions]
+    assert "inject_cookies" in kinds
+    assert kinds.index("inject_cookies") < kinds.index("new_tab"), "必须先把登录态灌进去，再打开页面"
+
+
 def test_default_facade_is_wired_to_the_cdp_driver() -> None:
     """默认门面必须由自研 CDP 驱动填充，且滚动能力在位（滚动列表翻页要用）。"""
     adapter = BossBrowserAdapter(chrome=FakeChrome())

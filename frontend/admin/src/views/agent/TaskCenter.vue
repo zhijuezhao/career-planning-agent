@@ -86,7 +86,7 @@ async function openDetail(row: AgentTask) {
   detail.value = await getAgentTask(row.id)
   detailVisible.value = true
   staging.value = []
-  if (row.task_type === 'job_collect') {
+  if (row.task_type === 'job_collect' || row.task_type === 'industry_automation') {
     stagingLoading.value = true
     try {
       const data = await listStaging(row.id)
@@ -215,6 +215,7 @@ onMounted(loadTasks)
           <el-select v-model="collectForm.adapter" style="width: 100%">
             <el-option label="实习僧" value="shixiseng" />
             <el-option label="BOSS 直聘" value="boss" />
+            <el-option label="BOSS 直聘（浏览器采集）" value="boss_browser" />
             <el-option label="智联招聘" value="zhaopin" />
           </el-select>
         </el-form-item>
@@ -260,7 +261,7 @@ onMounted(loadTasks)
         <h4>汇报</h4>
         <pre class="summary">{{ detail.summary_text || '暂无汇报' }}</pre>
 
-        <template v-if="detail.task_type === 'job_collect'">
+        <template v-if="detail.task_type === 'job_collect' || detail.task_type === 'industry_automation'">
           <h4>采集暂存（{{ staging.length }}）</h4>
           <div class="staging-actions">
             <el-button size="small" type="success" @click="approveAllStaging">全部通过</el-button>
