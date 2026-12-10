@@ -27,6 +27,8 @@ from app.core.job_agent.collect.browser.cdp import (
     CdpEvaluationError,
     CdpTimeout,
     CdpUnavailable,
+    cookie_for_set,
+    cookies_for_domain,
     discover_endpoint,
     endpoint_from_url,
     normalize_http_url,
@@ -377,6 +379,71 @@ def test_page_info_returns_dict_and_swallows_cdp_error() -> None:
 
     client2, _ = make_client(lambda request: {"id": request["id"], "error": {"code": -32000, "message": "gone"}})
     assert client2.page_info("T-1") is None
+
+
+# ── Cookie：跨机器搬运登录态 ─────────────────────────────────────────────────
+CONSOLE_COOKIE = {
+    "name": "bst",
+    "value": "session-value",
+    "domain": ".zhipin.com",
+    "path": "/",
+    "expires": 1790000000.5,
+    "size": 22,  # 只读字段：回填会被整批拒绝
+    "httpOnly": True,
+    "secure": True,
+    "session": False,
+    "sameSite": "Lax",
+    "sourcePort": 443,
+    "sourceScheme": "Secure",
+}
+
+
+def test_cookie_for_set_drops_readonly_fields_and_session_expiry() -> None:
+    cookie = {**CONSOLE_COOKIE, "expires": -1}  # 会话 Cookie
+    cleaned = cookie_for_set(cookie)
+    assert cleaned is not None
+    assert "size" not in cleaned and "session" not in cleaned, "只读字段必须剔除，否则整批写入被拒"
+    assert "expires" not in cleaned, "会话 Cookie 不能带 -1，否则会被当成已过期"
+    assert cleaned["httpOnly"] is True and cleaned["secure"] is True
+    assert cleaned["sameSite"] == "Lax"
+
+
+def test_cookie_for_set_requires_name_value_and_domain() -> None:
+    assert cookie_for_set({**CONSOLE_COOKIE, "name": " "}) is None
+    assert cookie_for_set({**CONSOLE_COOKIE, "value": None}) is None
+    assert cookie_for_set({**CONSOLE_COOKIE, "domain": ""}) is None
+
+
+def test_cookies_for_domain_keeps_only_the_target_site() -> None:
+    cookies = [
+        CONSOLE_COOKIE,
+        {**CONSOLE_COOKIE, "domain": ".other-site.com", "name": "other"},
+        {**CONSOLE_COOKIE, "domain": "www.zhipin.com"},
+    ]
+    assert [c["name"] for c in cookies_for_domain(cookies)] == ["bst", "bst"]
+
+
+def test_set_cookies_writes_the_batch_in_one_call() -> None:
+    client, ws = make_client()
+    assert client.set_cookies([CONSOLE_COOKIE, {**CONSOLE_COOKIE, "name": "wt2"}]) == 2
+    assert ws.sent[-1]["method"] == "Storage.setCookies"
+    assert len(ws.sent[-1]["params"]["cookies"]) == 2
+
+
+def test_set_cookies_falls_back_to_one_by_one_when_the_batch_is_rejected() -> None:
+    def handler(request: dict[str, Any]) -> dict[str, Any]:
+        cookies = request.get("params", {}).get("cookies", [])
+        if len(cookies) > 1:
+            return {"id": request["id"], "error": {"code": -32602, "message": "Invalid cookie fields"}}
+        if cookies and cookies[0].get("name") == "bad":
+            return {"id": request["id"], "error": {"code": -32602, "message": "Invalid cookie"}}
+        return {"id": request["id"], "result": {}}
+
+    client, ws = make_client(handler)
+    written = client.set_cookies([CONSOLE_COOKIE, {**CONSOLE_COOKIE, "name": "bad"}, {**CONSOLE_COOKIE, "name": "ok"}])
+
+    assert written == 2, "一条坏 Cookie 不能让其它条一起失败"
+    assert len([f for f in ws.sent if f["method"] == "Storage.setCookies"]) == 4
 
 
 # ── 端点发现 ────────────────────────────────────────────────────────────────

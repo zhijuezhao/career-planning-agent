@@ -269,6 +269,38 @@ class CdpClient:
             self._sessions.pop(target_id, None)
         return True
 
+    # ── Cookie：跨机器搬运登录态（S4.3）────────────────────────────────────────
+    def cookies(self, *, urls: list[str] | None = None, timeout: float = 10.0) -> list[dict[str, Any]]:
+        """读取浏览器 Cookie（`Storage.getCookies`）。带 urls 时只取与这些地址相关的。"""
+        params = {"urls": urls} if urls else None
+        result = self.call("Storage.getCookies", params, timeout=timeout)
+        raw = result.get("cookies")
+        return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+
+    def set_cookies(self, cookies: list[dict[str, Any]], *, timeout: float = 30.0) -> int:
+        """写入 Cookie（`Storage.setCookies`），返回成功写入条数。
+
+        先整批写：正常情况一次搞定。整批被拒时逐条重试——一条过期/不合法的 Cookie
+        不该让剩下全部失败（登录态常常是几十条，缺一条关键的就等于没登录）。
+        """
+        cleaned = [item for item in (cookie_for_set(cookie) for cookie in cookies) if item]
+        if not cleaned:
+            return 0
+        try:
+            self.call("Storage.setCookies", {"cookies": cleaned}, timeout=timeout)
+            return len(cleaned)
+        except CdpError as exc:
+            logger.warning("整批写入 Cookie 被拒，改为逐条写入 | error={} | 条数={}", exc, len(cleaned))
+        written = 0
+        for cookie in cleaned:
+            try:
+                self.call("Storage.setCookies", {"cookies": [cookie]}, timeout=timeout)
+            except CdpError as exc:
+                logger.debug("单条 Cookie 写入失败（跳过）| domain={} | error={}", cookie.get("domain"), exc)
+                continue
+            written += 1
+        return written
+
     def attach(self, target_id: str) -> str:
         """把标签页挂成扁平会话（flatten=True），返回 sessionId。已挂过就复用。"""
         cached = self._sessions.get(target_id)
@@ -365,3 +397,58 @@ def endpoint_from_url(url: str | None) -> str:
     base = normalize_http_url(url)
     parsed = urlparse(base)
     return f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else base
+
+
+#: 回写 Cookie 时允许携带的字段。
+#: `Storage.getCookies` 还会给出 size / session / sourcePort 等只读字段，
+#: 原样回填会被 CDP 当成非法参数**整批拒绝**，所以写入前必须过滤。
+_COOKIE_SET_FIELDS = (
+    "name",
+    "value",
+    "domain",
+    "path",
+    "expires",
+    "httpOnly",
+    "secure",
+    "sameSite",
+    "priority",
+    "sourceScheme",
+    "sourcePort",
+)
+_SAME_SITE_VALUES = ("Strict", "Lax", "None", "unspecified")
+
+
+def cookie_for_set(cookie: dict[str, Any]) -> dict[str, Any] | None:
+    """把一条读出来的 Cookie 收敛成可写入的形状；缺关键字段就返回 None（跳过）。"""
+    if not isinstance(cookie, dict):
+        return None
+    name = str(cookie.get("name") or "").strip()
+    value = cookie.get("value")
+    domain = str(cookie.get("domain") or "").strip()
+    if not name or value is None or not domain:
+        return None
+    cleaned: dict[str, Any] = {
+        "name": name,
+        "value": str(value),
+        "domain": domain,
+        "path": str(cookie.get("path") or "/"),
+        "secure": bool(cookie.get("secure")),
+        "httpOnly": bool(cookie.get("httpOnly")),
+    }
+    expires = cookie.get("expires")
+    # 会话 Cookie 的 expires 是 -1/0 或缺失：写入时不带这个字段，让它继续是会话 Cookie。
+    if isinstance(expires, (int, float)) and not isinstance(expires, bool) and expires > 0:
+        cleaned["expires"] = float(expires)
+    same_site = str(cookie.get("sameSite") or "").strip()
+    if same_site in _SAME_SITE_VALUES:
+        cleaned["sameSite"] = same_site
+    priority = str(cookie.get("priority") or "").strip()
+    if priority:
+        cleaned["priority"] = priority
+    return cleaned
+
+
+def cookies_for_domain(cookies: list[dict[str, Any]], domain: str = "zhipin.com") -> list[dict[str, Any]]:
+    """只保留该站点自己的 Cookie（不把别的站点登录态一起搬走）。"""
+    target = domain.lower()
+    return [c for c in cookies if isinstance(c, dict) and target in str(c.get("domain") or "").lower()]

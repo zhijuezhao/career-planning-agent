@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -37,12 +38,17 @@ from .cdp import (
     CdpEvaluationError,
     CdpTimeout,
     CdpUnavailable,
+    cookie_for_set,
+    cookies_for_domain,
     discover_endpoint,
     endpoint_from_url,
 )
 
 _LOCK_GUARD = threading.Lock()
 _QUOTA_LOCKS: dict[str, threading.Lock] = {}
+#: 关闭浏览器后等待端口释放的上限（秒）。
+CLOSE_WAIT_S = 5.0
+_LOCK_NAMES = ("SingletonLock", "SingletonCookie", "SingletonSocket")
 
 
 def _port_open(port: int) -> bool:
@@ -56,12 +62,108 @@ def _port_open(port: int) -> bool:
         return False
 
 
+def _remove_lock_files(profile: Path) -> None:
+    """清掉 Singleton* 杂项文件（不判断归属：调用方保证"这个 profile 现在没人用"）。"""
+    if not profile.is_dir():
+        return
+    for name in _LOCK_NAMES:
+        try:
+            (profile / name).unlink()
+        except OSError:
+            continue
+
+
+def _pid_alive(pid: int) -> bool:
+    """判断进程是否还活着。
+
+    Windows 上**不能**用 `os.kill(pid, 0)`：CPython 在 Windows 把它当"带退出码结束进程"
+    实现，探活会直接把那个进程杀掉（实测把 pytest 自己干掉了）。改用打开句柄的方式。
+    """
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        process_query_limited_information = 0x1000
+        handle = ctypes.windll.kernel32.OpenProcess(  # type: ignore[attr-defined]
+            process_query_limited_information, False, int(pid)
+        )
+        if not handle:
+            return False
+        ctypes.windll.kernel32.CloseHandle(handle)  # type: ignore[attr-defined]
+        return True
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _lock_owner(profile: Path, readlink: Callable[[Path], str] | None = None) -> tuple[str, int | None]:
+    """读 Chrome 的单例锁：`SingletonLock` 是指向 `<主机名>-<pid>` 的符号链接。"""
+    read_link = readlink or os.readlink
+    try:
+        target = read_link(profile / "SingletonLock")
+    except OSError:
+        return "", None
+    host, _, pid_text = target.rpartition("-")
+    try:
+        return host, int(pid_text)
+    except ValueError:
+        return host, None
+
+
+def _clear_stale_profile_lock(profile: Path, readlink: Callable[[Path], str] | None = None) -> None:
+    """清掉上次异常退出（或容器重建）留下的 profile 锁。
+
+    为什么必须有这一步：Chrome 的锁里记着"主机名 + pid"。容器重建后**主机名变了**
+    （旧的是容器 id），Chrome 就认定"另一个电脑正在用这个 profile"，永远拒绝启动，
+    报 "profile appears to be in use by another Chromium process on another computer"。
+    真机复现：重建容器后每次采集都超时，手动删锁才恢复。
+
+    只有"锁的主机名不是本机"或"pid 已经不存在"时才清；同机同 pid 还活着的锁不动。
+    """
+    if not profile.is_dir():
+        return
+    host, pid = _lock_owner(profile, readlink)
+    if not host and pid is None:
+        return  # 没有锁（或锁不是符号链接），无需处理
+    hostname = socket.gethostname()
+    if host == hostname and pid is not None:
+        if _pid_alive(pid):
+            raise SourceUnavailable(
+                f"采集配置目录正被另一个进程使用（pid={pid}）：请关闭那个 Chrome，或换一个 "
+                "COLLECT_BROWSER_PROFILE_DIR"
+            )
+    for name in _LOCK_NAMES:
+        try:
+            (profile / name).unlink()
+        except OSError:
+            continue
+    logger.warning(
+        "清理了残留的 profile 锁 | profile={} | 旧锁={}-{}", profile, host or "?", pid if pid is not None else "?"
+    )
+
+
+def _spawn(args: list[str]) -> Any:
+    """启动采集浏览器进程。
+
+    POSIX 上放进**独立进程组**：容器里 Chrome 是被 `xvfb-run` 包起来的，只给包装进程发
+    SIGTERM 会留下一个孤儿 chromium 继续占着 profile，下一次启动直接报
+    "profile appears to be in use"（真机复现过）。进了进程组才能一次收掉整棵树。
+    """
+    if os.name == "nt":
+        return subprocess.Popen(args)
+    return subprocess.Popen(args, start_new_session=True)
+
+
 def _close_process(proc: Any) -> None:
     """关闭自己启动的 Chrome：先礼貌关闭（保留登录状态），不听话再强制结束。"""
     try:
         if os.name == "nt":
+            # /T：连子进程一起结束，否则 chrome.exe 的子进程会留下来
             subprocess.run(
-                ["taskkill", "/PID", str(proc.pid)],
+                ["taskkill", "/PID", str(proc.pid), "/T"],
                 capture_output=True,
                 timeout=10,
                 check=False,
@@ -71,6 +173,26 @@ def _close_process(proc: Any) -> None:
                 return
             except subprocess.TimeoutExpired:
                 pass
+        else:
+            import signal
+
+            group = os.getpgid(proc.pid)
+            os.killpg(group, signal.SIGTERM)
+            try:
+                proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(group, 0)  # 探活：组里还有活着的进程
+            except OSError:
+                return
+            # SIGKILL 在所有 POSIX 系统上都有；getattr 只是让这条分支在非 POSIX 上也能被单测覆盖到。
+            os.killpg(group, getattr(signal, "SIGKILL", signal.SIGTERM))
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            return
         proc.terminate()
         try:
             proc.wait(timeout=5)
@@ -99,6 +221,11 @@ class DebugChrome:
 
     `popen / port_open / close_proc / sleep` 是进程与端口的出口，测试传入假实现，
     因此单测不会真的启动浏览器。
+
+    `launcher`：启动前缀命令（如 `xvfb-run -a`）。需要虚拟显示器的环境用它包住浏览器，
+    进程生命周期与浏览器一致，不需要额外常驻服务。
+    `launch_args`：额外浏览器参数（容器里一般要 `--no-sandbox --headless=new`）。
+    两者都只影响"怎么拉起进程"，不影响后面的 CDP 连接方式——换部署形态只改配置。
     """
 
     def __init__(
@@ -108,8 +235,10 @@ class DebugChrome:
         profile_dir: str = "",
         port: int = 9222,
         start_timeout_s: float = 20.0,
+        launch_args: Sequence[str] | None = None,
+        launcher: Sequence[str] | None = None,
         sleep: Callable[[float], None] = time.sleep,
-        popen: Callable[[list[str]], Any] = subprocess.Popen,
+        popen: Callable[[list[str]], Any] = _spawn,
         port_open: Callable[[int], bool] = _port_open,
         close_proc: Callable[[Any], None] = _close_process,
     ) -> None:
@@ -117,6 +246,8 @@ class DebugChrome:
         self.profile_dir = profile_dir
         self.port = int(port)
         self.start_timeout_s = float(start_timeout_s)
+        self.launch_args = [str(arg) for arg in (launch_args or ())]
+        self.launcher = [str(arg) for arg in (launcher or ())]
         self._sleep = sleep
         self._popen = popen
         self._port_open = port_open
@@ -146,8 +277,20 @@ class DebugChrome:
             if self._users == 0 and self._proc is not None:
                 proc, self._proc = self._proc, None
                 self._close_proc(proc)
-                if self.is_ready():
-                    logger.warning("采集 Chrome 已发出关闭，但端口 {} 仍在监听，请手动检查", self.port)
+                # 进程退出后端口还要几百毫秒才释放：等一下再判断，避免每次都误报"仍在监听"。
+                closed = False
+                deadline = time.monotonic() + CLOSE_WAIT_S
+                while self.is_ready():
+                    if time.monotonic() >= deadline:
+                        logger.warning("采集 Chrome 已发出关闭，但端口 {} 仍在监听，请手动检查", self.port)
+                        break
+                    self._sleep(0.2)
+                else:
+                    closed = True
+                if closed:
+                    # 正常退出时 Chrome 会自己清杂项锁；SIGTERM 收尾不干净时，这里兜底清，
+                    # 免得下一次启动被 "profile appears to be in use" 挡住。
+                    _remove_lock_files(Path(self.profile_dir).expanduser().resolve())
 
     def __enter__(self) -> DebugChrome:
         self.open()
@@ -166,11 +309,14 @@ class DebugChrome:
         profile = Path(self.profile_dir).expanduser().resolve()
         try:
             profile.mkdir(parents=True, exist_ok=True)
+            _clear_stale_profile_lock(profile)
             proc = self._popen(
                 [
+                    *self.launcher,
                     self.chrome_path,
                     f"--remote-debugging-port={self.port}",
                     f"--user-data-dir={profile}",
+                    *self.launch_args,
                     "--no-first-run",
                     "--no-default-browser-check",
                     "about:blank",
@@ -182,7 +328,13 @@ class DebugChrome:
         while True:
             if self.is_ready():
                 self._proc = proc
-                logger.info("采集 Chrome 已启动 | pid={} | port={} | profile={}", proc.pid, self.port, profile)
+                logger.info(
+                    "采集 Chrome 已启动 | pid={} | port={} | profile={} | 额外参数={}",
+                    proc.pid,
+                    self.port,
+                    profile,
+                    self.launch_args or "无",
+                )
                 return
             code = proc.poll()
             if code is not None:
@@ -242,6 +394,13 @@ class DailyQuota:
             return True
 
 
+def _split_args(raw: str) -> list[str]:
+    """把配置里的"空格分隔参数"拆成列表（允许用引号包住带空格的路径）。"""
+    import shlex
+
+    return shlex.split(raw) if raw.strip() else []
+
+
 def default_debug_chrome() -> DebugChrome:
     settings = get_settings()
     return DebugChrome(
@@ -249,6 +408,8 @@ def default_debug_chrome() -> DebugChrome:
         profile_dir=settings.collect_browser_profile_dir,
         port=settings.collect_browser_port,
         start_timeout_s=settings.collect_browser_start_timeout_s,
+        launch_args=_split_args(settings.collect_browser_extra_args),
+        launcher=_split_args(settings.collect_browser_launcher),
     )
 
 
@@ -266,6 +427,8 @@ __all__ = [
     "CdpUnavailable",
     "DailyQuota",
     "DebugChrome",
+    "cookie_for_set",
+    "cookies_for_domain",
     "default_daily_quota",
     "default_debug_chrome",
     "discover_endpoint",
