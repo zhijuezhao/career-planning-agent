@@ -53,6 +53,13 @@ const router = createRouter({
           meta: { title: '任务中心', icon: 'Cpu' },
         },
         {
+          // 工作流白板：从任务中心点进来，不占一级菜单
+          path: 'agent/tasks/:id/board',
+          name: 'AgentTaskBoard',
+          component: () => import('@/views/agent/WorkflowBoard.vue'),
+          meta: { title: '工作流白板' },
+        },
+        {
           path: 'industry',
           name: 'IndustryWorkbench',
           component: () => import('@/views/industry/IndustryWorkbench.vue'),
