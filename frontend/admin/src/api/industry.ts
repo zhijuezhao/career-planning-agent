@@ -28,25 +28,25 @@ export interface JobFamily {
 }
 
 export function listIndustries(includeInactive = false) {
-  return get<{ total: number; items: Industry[] }>('/admin/collect/industries', {
+  return get<{ total: number; items: Industry[] }>('/v1/admin/collect/industries', {
     params: { include_inactive: includeInactive },
   })
 }
 
 export function createIndustry(data: { code: string; name: string; aliases?: string[] }) {
-  return post<Industry>('/admin/collect/industries', data)
+  return post<Industry>('/v1/admin/collect/industries', data)
 }
 
 export function updateIndustry(code: string, data: Partial<Industry>) {
-  return patch<Industry>(`/admin/collect/industries/${code}`, data)
+  return patch<Industry>(`/v1/admin/collect/industries/${code}`, data)
 }
 
 export function deleteIndustry(code: string) {
-  return del(`/admin/collect/industries/${code}`)
+  return del(`/v1/admin/collect/industries/${code}`)
 }
 
 export function listFamilies(params?: { industry_code?: string; status?: string }) {
-  return get<{ total: number; items: JobFamily[] }>('/admin/collect/families', { params })
+  return get<{ total: number; items: JobFamily[] }>('/v1/admin/collect/families', { params })
 }
 
 export function createFamily(data: {
@@ -55,26 +55,26 @@ export function createFamily(data: {
   aliases?: string[]
   sample_target?: number
 }) {
-  return post<JobFamily>('/admin/collect/families', data)
+  return post<JobFamily>('/v1/admin/collect/families', data)
 }
 
 export function updateFamily(id: number, data: Partial<JobFamily>) {
-  return patch<JobFamily>(`/admin/collect/families/${id}`, data)
+  return patch<JobFamily>(`/v1/admin/collect/families/${id}`, data)
 }
 
 export function deleteFamily(id: number) {
-  return del(`/admin/collect/families/${id}`)
+  return del(`/v1/admin/collect/families/${id}`)
 }
 
 export function generateFamilies(industry_code: string, limit = 10) {
-  return post<{ total: number; items: JobFamily[] }>('/admin/collect/families/generate', {
+  return post<{ total: number; items: JobFamily[] }>('/v1/admin/collect/families/generate', {
     industry_code,
     limit,
   })
 }
 
 export function bulkApproveFamilies(family_ids: number[]) {
-  return post<{ total: number; items: JobFamily[] }>('/admin/collect/families/bulk-approve', {
+  return post<{ total: number; items: JobFamily[] }>('/v1/admin/collect/families/bulk-approve', {
     family_ids,
   })
 }
@@ -95,21 +95,21 @@ export interface StagingRow {
 
 export function listStaging(task_id: number, status?: string) {
   return get<{ total: number; counts: Record<string, number>; items: StagingRow[] }>(
-    '/admin/collect/staging',
+    '/v1/admin/collect/staging',
     { params: { task_id, status } },
   )
 }
 
 export function approveStaging(ids: number[]) {
   return post<{ accepted: number; rejected: number; skipped: number }>(
-    '/admin/collect/staging/approve',
+    '/v1/admin/collect/staging/approve',
     { ids },
   )
 }
 
 export function rejectStaging(ids: number[], reason = 'manual') {
   return post<{ accepted: number; rejected: number; skipped: number }>(
-    '/admin/collect/staging/reject',
+    '/v1/admin/collect/staging/reject',
     { ids, reason },
   )
 }

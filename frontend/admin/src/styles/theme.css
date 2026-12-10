@@ -1,0 +1,182 @@
+/* ───────────────── 设计令牌（对齐 design-demos/v2 蓝调蓝图 skin） ─────────────────
+ * 只改"外观参数"，不动任何业务逻辑：颜色、圆角、阴影、字体、间距。
+ * 组件内部仍用 Element Plus，这里通过 --el-* 变量把 EP 拉进同一套视觉语言。
+ */
+:root {
+  /* 文本与线条 */
+  --ink: #0b1220;
+  --ink-2: #42506b;
+  --ink-3: #8c99af;
+  --line: #dce4f1;
+  --line-2: #edf1f8;
+  --paper: #ffffff;
+  --canvas: #f7f9fc;
+
+  /* 强调色与状态色 */
+  --acc: #2563eb;
+  --acc-hover: #1d4ed8;
+  --acc-soft: #edf3ff;
+  --ok: #12b76a;
+  --warn: #f59e0b;
+  --danger: #ef4444;
+
+  /* 形状 */
+  --r-lg: 14px;
+  --r: 10px;
+  --r-sm: 7px;
+  --sh: 0 1px 2px rgba(16, 24, 40, 0.04), 0 8px 24px -18px rgba(16, 24, 40, 0.22);
+  --sh-hover: 0 12px 32px -20px rgba(37, 99, 235, 0.34);
+
+  /* 字体 */
+  --font: 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
+
+  --rail: 236px;
+
+  /* ── Element Plus 覆盖 ── */
+  --el-color-primary: #2563eb;
+  --el-color-primary-light-3: #5b8def;
+  --el-color-primary-light-5: #8fb2f5;
+  --el-color-primary-light-7: #c3d5fa;
+  --el-color-primary-light-8: #dbe6fc;
+  --el-color-primary-light-9: #edf3ff;
+  --el-color-primary-dark-2: #1d4ed8;
+  --el-color-success: #12b76a;
+  --el-color-warning: #f59e0b;
+  --el-color-danger: #ef4444;
+
+  --el-text-color-primary: #0b1220;
+  --el-text-color-regular: #42506b;
+  --el-text-color-secondary: #8c99af;
+  --el-text-color-placeholder: #a9b4c6;
+  --el-border-color: #dce4f1;
+  --el-border-color-light: #e6ecf6;
+  --el-border-color-lighter: #edf1f8;
+  --el-fill-color-blank: #ffffff;
+  --el-fill-color-light: #f7f9fc;
+  --el-fill-color-lighter: #fafbfe;
+
+  --el-border-radius-base: 8px;
+  --el-border-radius-small: 6px;
+  --el-font-family: var(--font);
+  --el-font-size-base: 14px;
+  --el-box-shadow-light: var(--sh);
+}
+
+html,
+body {
+  font-family: var(--font);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 统一的页面标题区：所有列表页共用，不再各写一份 */
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+.page-head h2 {
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+.page-head .sub {
+  margin: 0;
+  max-width: 760px;
+  color: var(--ink-3);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* 面板：比 el-card 更轻，用来分组内容 */
+.panel {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--sh);
+  padding: 18px 20px;
+}
+.panel-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+/* ── Element Plus 细节打磨 ── */
+.el-card {
+  border-radius: var(--r-lg);
+  border-color: var(--line);
+  box-shadow: var(--sh);
+}
+.el-card__header {
+  padding: 14px 18px;
+  border-bottom-color: var(--line-2);
+  font-weight: 600;
+  color: var(--ink);
+}
+.el-table {
+  --el-table-header-bg-color: #f7f9fc;
+  --el-table-header-text-color: var(--ink-2);
+  --el-table-border-color: var(--line-2);
+  font-size: 13px;
+}
+.el-table th.el-table__cell {
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+.el-table .el-table__cell {
+  padding: 9px 0;
+}
+.el-tag {
+  border-radius: var(--r-sm);
+  font-weight: 500;
+}
+.el-button {
+  font-weight: 500;
+}
+.el-tabs__item {
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.el-tabs__item.is-active {
+  color: var(--acc);
+}
+.el-tabs__active-bar {
+  border-radius: 2px;
+}
+.el-dialog,
+.el-drawer {
+  border-radius: var(--r-lg);
+}
+.el-descriptions__label {
+  color: var(--ink-3);
+  font-weight: 500;
+}
+.el-empty__description p {
+  color: var(--ink-3);
+}
+.el-alert {
+  border-radius: var(--r);
+}

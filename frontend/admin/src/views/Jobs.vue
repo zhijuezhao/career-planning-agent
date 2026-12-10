@@ -364,7 +364,7 @@ onMounted(async () => {
       <el-table v-loading="loading" :data="tableData" stripe>
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column prop="title" label="岗位名称" min-width="160" show-overflow-tooltip />
-        <el-table-column label="公司" width="200" show-overflow-tooltip>
+        <el-table-column label="公司" width="170" show-overflow-tooltip>
           <template #default="{ row }">
             <div class="company-cell">
               <span>{{ row.company_name || '-' }}</span>
@@ -386,7 +386,7 @@ onMounted(async () => {
         <el-table-column prop="salary_range" label="薪资范围" width="120" show-overflow-tooltip />
         <el-table-column prop="experience_requirement" label="经验要求" width="120" show-overflow-tooltip />
 
-        <el-table-column label="岗位画像" min-width="300">
+        <el-table-column label="岗位画像" min-width="210">
           <template #default="{ row }">
             <div class="portrait-cell">
               <el-button
@@ -404,10 +404,10 @@ onMounted(async () => {
           </template>
         </el-table-column>
 
-        <el-table-column label="导入时间" width="170">
+        <el-table-column label="导入时间" width="150">
           <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
         </el-table-column>
-        <el-table-column label="最近更新" width="170">
+        <el-table-column label="最近更新" width="150">
           <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
         </el-table-column>
 

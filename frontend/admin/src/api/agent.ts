@@ -95,11 +95,11 @@ export function listAgentTasks(params?: {
   status?: string
   task_type?: string
 }) {
-  return get<AgentTaskList>('/admin/agent/tasks', { params })
+  return get<AgentTaskList>('/v1/admin/agent/tasks', { params })
 }
 
 export function getAgentTask(id: number) {
-  return get<AgentTask>(`/admin/agent/tasks/${id}`)
+  return get<AgentTask>(`/v1/admin/agent/tasks/${id}`)
 }
 
 export function createAgentTask(data: {
@@ -109,25 +109,25 @@ export function createAgentTask(data: {
   adapter?: string
   input?: Record<string, unknown>
 }) {
-  return post<AgentTask>('/admin/agent/tasks', data)
+  return post<AgentTask>('/v1/admin/agent/tasks', data)
 }
 
 export function startAgentTask(id: number) {
-  return post<AgentTask>(`/admin/agent/tasks/${id}/start`)
+  return post<AgentTask>(`/v1/admin/agent/tasks/${id}/start`)
 }
 
 export function retryAgentTask(id: number) {
-  return post<AgentTask>(`/admin/agent/tasks/${id}/retry`)
+  return post<AgentTask>(`/v1/admin/agent/tasks/${id}/retry`)
 }
 
 export function cancelAgentTask(id: number) {
-  return post<AgentTask>(`/admin/agent/tasks/${id}/cancel`)
+  return post<AgentTask>(`/v1/admin/agent/tasks/${id}/cancel`)
 }
 
 export function listWorkflows() {
-  return get<{ workflows: WorkflowSpec[] }>('/admin/agent/tasks/workflows')
+  return get<{ workflows: WorkflowSpec[] }>('/v1/admin/agent/tasks/workflows')
 }
 
 export function getTaskBoard(id: number) {
-  return get<TaskBoard>(`/admin/agent/tasks/${id}/board`, { timeout: 15000 })
+  return get<TaskBoard>(`/v1/admin/agent/tasks/${id}/board`, { timeout: 15000 })
 }
