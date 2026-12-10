@@ -1,4 +1,4 @@
-"""采集专用 Chrome 的按需启停与当日采集上限（S3）。
+"""采集专用 Chrome 的按需启停、当日采集上限（S3）与 CDP 客户端（S4.1）。
 
 为什么要有这一层：
 - BossHunter 的浏览器门面只负责「操作一个已经在运行的调试 Chrome」，不会替我们启动
@@ -9,6 +9,9 @@
 
 当日上限：每打开一个岗位详情页计 1 次；一天之内超过上限就停止采集，第二天自动清零。
 计数存在本地 JSON 文件里，同一台机器上的多个采集任务共用。
+
+S4.1 起这里还是一个**包**：`cdp.py` 是自研的 CDP 客户端（替代 BossHunter 的 Node 代理），
+对外仍从 `app.core.job_agent.collect.browser` 导入，调用方无需改路径。
 """
 
 from __future__ import annotations
@@ -26,6 +29,17 @@ from loguru import logger
 
 from app.config import get_settings
 from app.core.job_agent.collect.types import SourceUnavailable
+
+from .cdp import (
+    CdpClient,
+    CdpEndpoint,
+    CdpError,
+    CdpEvaluationError,
+    CdpTimeout,
+    CdpUnavailable,
+    discover_endpoint,
+    endpoint_from_url,
+)
 
 _LOCK_GUARD = threading.Lock()
 _QUOTA_LOCKS: dict[str, threading.Lock] = {}
@@ -243,4 +257,17 @@ def default_daily_quota() -> DailyQuota:
     return DailyQuota(settings.collect_browser_state_file, limit=settings.collect_browser_daily_cap)
 
 
-__all__ = ["DailyQuota", "DebugChrome", "default_daily_quota", "default_debug_chrome"]
+__all__ = [
+    "CdpClient",
+    "CdpEndpoint",
+    "CdpError",
+    "CdpEvaluationError",
+    "CdpTimeout",
+    "CdpUnavailable",
+    "DailyQuota",
+    "DebugChrome",
+    "default_daily_quota",
+    "default_debug_chrome",
+    "discover_endpoint",
+    "endpoint_from_url",
+]
