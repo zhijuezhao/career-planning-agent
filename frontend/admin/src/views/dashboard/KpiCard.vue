@@ -15,50 +15,55 @@ defineProps<{
 </template>
 
 <style scoped>
+/* 与 theme.css 的蓝图令牌一致：白卡 + 左侧 2px 强调条，不用彩色描边抢注意力 */
 .kpi-card {
-  background: #fff;
-  border: 1px solid #e6e6e6;
-  border-radius: 12px;
-  padding: 16px 18px;
+  position: relative;
+  background: var(--paper, #fff);
+  border: 1px solid var(--line, #dce4f1);
+  border-radius: var(--r-lg, 14px);
+  padding: 16px 18px 14px 20px;
   height: 100%;
   box-sizing: border-box;
-  transition: box-shadow 0.2s, transform 0.2s;
+  overflow: hidden;
+  box-shadow: var(--sh);
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+.kpi-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 14px;
+  bottom: 14px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--acc, #2563eb);
 }
 
 .kpi-card:hover {
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
-  transform: translateY(-2px);
+  box-shadow: var(--sh-hover);
+  transform: translateY(-1px);
 }
 
 .kpi-value {
   font-size: 26px;
-  font-weight: 700;
-  color: #1f2937;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--ink, #0b1220);
   line-height: 1.2;
+  font-variant-numeric: tabular-nums;
 }
 
 .kpi-label {
   margin-top: 6px;
-  font-size: 13px;
-  color: #909399;
+  font-size: 12.5px;
+  color: var(--ink-3, #8c99af);
 }
 
-.kpi-card.tone-blue {
-  border-left: 3px solid #667eea;
-}
-.kpi-card.tone-green {
-  border-left: 3px solid #22c55e;
-}
-.kpi-card.tone-orange {
-  border-left: 3px solid #f97316;
-}
-.kpi-card.tone-purple {
-  border-left: 3px solid #a855f7;
-}
-.kpi-card.tone-cyan {
-  border-left: 3px solid #06b6d4;
-}
-.kpi-card.tone-pink {
-  border-left: 3px solid #ec4899;
-}
+.kpi-card.tone-blue::before { background: #2563eb; }
+.kpi-card.tone-green::before { background: #12b76a; }
+.kpi-card.tone-orange::before { background: #f59e0b; }
+.kpi-card.tone-purple::before { background: #7c3aed; }
+.kpi-card.tone-cyan::before { background: #0ea5e9; }
+.kpi-card.tone-pink::before { background: #ec4899; }
 </style>

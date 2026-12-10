@@ -16,6 +16,7 @@ import {
 } from '@/api/industry'
 
 const industries = ref<Industry[]>([])
+const props = defineProps<{ embedded?: boolean }>()
 const families = ref<JobFamily[]>([])
 const currentCode = ref('')
 const selected = ref<JobFamily[]>([])
@@ -146,10 +147,11 @@ onMounted(refresh)
 <template>
   <div class="workbench">
     <div class="page-head">
-      <div>
+      <div v-if="!props.embedded">
         <h2>行业与岗位族</h2>
         <p class="sub">行业字典、岗位族草案与采集目标（F1）。</p>
       </div>
+      <div v-else />
       <el-button type="primary" @click="industryDialog = true">新增行业</el-button>
     </div>
 

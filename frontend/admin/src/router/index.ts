@@ -25,7 +25,7 @@ const router = createRouter({
         {
           path: 'jobs',
           name: 'Jobs',
-          component: () => import('@/views/Jobs.vue'),
+          component: () => import('@/views/jobs/JobHome.vue'),
           meta: { title: '岗位管理', icon: 'Briefcase' },
         },
         {
@@ -47,29 +47,28 @@ const router = createRouter({
           meta: { title: '数据导入', icon: 'Upload' },
         },
         {
+          // 自动化：运行记录 + 调度计划（原「任务中心」「自动化采集」合并）
           path: 'agent',
-          name: 'AgentTasks',
-          component: () => import('@/views/agent/TaskCenter.vue'),
-          meta: { title: '任务中心', icon: 'Cpu' },
+          name: 'Automation',
+          component: () => import('@/views/automation/AutomationHome.vue'),
+          meta: { title: '自动化', icon: 'Cpu' },
         },
         {
-          // 工作流白板：从任务中心点进来，不占一级菜单
+          // 工作流白板：从运行记录点进来，不占一级菜单
           path: 'agent/tasks/:id/board',
           name: 'AgentTaskBoard',
           component: () => import('@/views/agent/WorkflowBoard.vue'),
           meta: { title: '工作流白板' },
         },
         {
+          // 旧路径：已并入「岗位管理 → 行业与岗位族」，保留重定向避免收藏失效
           path: 'industry',
-          name: 'IndustryWorkbench',
-          component: () => import('@/views/industry/IndustryWorkbench.vue'),
-          meta: { title: '行业与岗位族', icon: 'OfficeBuilding' },
+          redirect: { path: '/jobs', query: { tab: 'taxonomy' } },
         },
         {
+          // 旧路径：已并入「自动化 → 调度计划」
           path: 'automation',
-          name: 'AutomationSettings',
-          component: () => import('@/views/automation/AutomationSettings.vue'),
-          meta: { title: '自动化采集', icon: 'SetUp' },
+          redirect: { path: '/agent', query: { tab: 'schedule' } },
         },
         {
           path: 'matching',

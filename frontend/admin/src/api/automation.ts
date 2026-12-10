@@ -15,7 +15,7 @@ export interface AutomationSchedule {
 }
 
 export function listAutomationSchedules() {
-  return get<{ total: number; items: AutomationSchedule[] }>('/admin/automation/schedules')
+  return get<{ total: number; items: AutomationSchedule[] }>('/v1/admin/automation/schedules')
 }
 
 export function createAutomationSchedule(data: {
@@ -26,17 +26,29 @@ export function createAutomationSchedule(data: {
   keywords: string
   interval_days: number
 }) {
-  return post<AutomationSchedule>('/admin/automation/schedules', data)
+  return post<AutomationSchedule>('/v1/admin/automation/schedules', data)
 }
 
 export function updateAutomationSchedule(id: number, data: Partial<AutomationSchedule>) {
-  return patch<AutomationSchedule>(`/admin/automation/schedules/${id}`, data)
+  return patch<AutomationSchedule>(`/v1/admin/automation/schedules/${id}`, data)
 }
 
 export function runAutomationSchedule(id: number) {
-  return post<{ task_id: number; status: string }>(`/admin/automation/schedules/${id}/run`)
+  return post<{ task_id: number; status: string }>(`/v1/admin/automation/schedules/${id}/run`)
 }
 
 export function archiveAutomationSchedule(id: number) {
-  return del(`/admin/automation/schedules/${id}`)
+  return del(`/v1/admin/automation/schedules/${id}`)
+}
+
+export interface AutomationSource {
+  name: string
+  label: string
+  requires_browser: boolean
+  requires_login: boolean
+}
+
+/** 后端登记的采集源（避免前端自己抄一份；填错源后端会 400 并列出可用源） */
+export function listAutomationSources() {
+  return get<{ sources: AutomationSource[] }>('/v1/admin/automation/sources')
 }

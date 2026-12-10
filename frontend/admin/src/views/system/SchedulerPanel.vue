@@ -30,7 +30,7 @@ watch(() => props.reloadToken, fetchData)
   <el-card class="data-card" v-loading="loading">
     <template #header>
       <div class="card-header">
-        <span>调度器状态</span>
+        <span>调度器心跳</span>
         <div>
           <el-tag :type="status === 'running' ? 'success' : 'info'" size="small">{{ status }}</el-tag>
           <el-button size="small" class="refresh" @click="fetchData">刷新</el-button>
@@ -43,7 +43,7 @@ watch(() => props.reloadToken, fetchData)
         <el-table-column prop="next_run" label="下次运行" />
       </el-table>
     </div>
-    <el-empty v-else description="暂无调度任务" :image-size="60" />
+    <el-empty v-else description="进程内定时器当前没有登记的作业（业务调度计划见上方列表）" :image-size="48" />
   </el-card>
 </template>
 

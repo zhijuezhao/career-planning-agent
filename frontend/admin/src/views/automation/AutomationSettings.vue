@@ -5,12 +5,31 @@ import {
   archiveAutomationSchedule,
   createAutomationSchedule,
   listAutomationSchedules,
+  listAutomationSources,
   runAutomationSchedule,
   updateAutomationSchedule,
   type AutomationSchedule,
+  type AutomationSource,
 } from '@/api/automation'
 
 const rows = ref<AutomationSchedule[]>([])
+const props = defineProps<{ embedded?: boolean }>()
+
+const sourceText: Record<string, string> = {
+  shixiseng: '实习僧',
+  boss_browser: 'BOSS（浏览器）',
+  boss: 'BOSS 直聘',
+  zhaopin: '智联招聘',
+}
+const sources = ref<AutomationSource[]>([])
+
+async function loadSources() {
+  try {
+    sources.value = (await listAutomationSources()).sources
+  } catch {
+    // 失败时下拉退回内置文案，不阻塞页面
+  }
+}
 const loading = ref(false)
 const dialog = ref(false)
 const creating = ref(false)
@@ -104,35 +123,41 @@ async function run(row: AutomationSchedule) {
   await load()
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadSources()
+})
 </script>
 
 <template>
   <div class="automation">
     <div class="head">
-      <div>
-        <h2>自动化采集</h2>
+      <div v-if="!props.embedded">
+        <h2>调度计划</h2>
         <p class="sub">按行业配置采集任务；Agent 自己执行采集 → staging → 管线 → 聚合≥10 → 画像。</p>
       </div>
+      <div v-else />
       <el-button type="primary" @click="openCreate">新增调度</el-button>
     </div>
 
     <el-table :data="rows" v-loading="loading" stripe>
       <el-table-column prop="id" label="ID" width="60" />
-      <el-table-column prop="source_name" label="名称" min-width="160" />
-      <el-table-column prop="source_type" label="采集源" width="100" />
-      <el-table-column prop="industry" label="行业" width="120" />
-      <el-table-column prop="keywords" label="关键词" min-width="220" show-overflow-tooltip />
-      <el-table-column prop="interval_days" label="间隔(天)" width="90" />
-      <el-table-column label="启用" width="80">
+      <el-table-column prop="source_name" label="名称" min-width="150" show-overflow-tooltip />
+      <el-table-column label="采集源" width="120">
+        <template #default="{ row }">{{ sourceText[row.source_type] || row.source_type }}</template>
+      </el-table-column>
+      <el-table-column prop="industry" label="行业" width="110" />
+      <el-table-column prop="keywords" label="关键词" min-width="180" show-overflow-tooltip />
+      <el-table-column prop="interval_days" label="间隔(天)" width="86" />
+      <el-table-column label="启用" width="72">
         <template #default="{ row }">
           <el-switch :model-value="row.is_active" @change="toggle(row)" />
         </template>
       </el-table-column>
-      <el-table-column label="最近执行" width="180">
+      <el-table-column label="最近执行" width="160">
         <template #default="{ row }">{{ row.last_run_at ? new Date(row.last_run_at).toLocaleString() : '—' }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="180">
+      <el-table-column label="操作" width="170" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="run(row)">立即跑</el-button>
           <el-button link @click="openEdit(row)">编辑</el-button>
@@ -147,9 +172,14 @@ onMounted(load)
         <el-form-item label="名称"><el-input v-model="form.source_name" /></el-form-item>
         <el-form-item label="采集源">
           <el-select v-model="form.source_type" style="width: 100%">
-            <el-option label="实习僧" value="shixiseng" />
-            <el-option label="BOSS 直聘（浏览器采集，需先导入登录态）" value="boss_browser" />
-            <el-option label="智联招聘" value="zhaopin" />
+            <el-option
+              v-for="item in sources"
+              :key="item.name"
+              :label="item.requires_login ? `${item.label}（需先导入登录态）` : item.label"
+              :value="item.name"
+            />
+            <el-option v-if="!sources.length" label="实习僧" value="shixiseng" />
+            <el-option v-if="!sources.length" label="BOSS 直聘（浏览器采集）" value="boss_browser" />
           </el-select>
         </el-form-item>
         <el-form-item label="行业"><el-input v-model="form.industry" /></el-form-item>

@@ -6,7 +6,9 @@
  *   ② 模型：挂在供应商下，区分 chat / embedding
  *   ③ 功能路由：功能键 → 模型（**保存即生效，无需重启**）
  *   ④ 连通性测试：当前生效默认模型 + 一键测试全部启用模型（新增）
- *   ⑤ 调度器：原样保留
+ *
+ * 已移除：「调度器」tab —— 调度器心跳跟着"调度计划"走，已移到「自动化 → 调度计划」，
+ * 配置和它驱动的任务在同一个页面里，不用两处对照。
  *
  * 已移除：「旧版配置（只读）」tab —— 旧 `ai_configs` 接口与面板已无调用方，运行时只读
  * llm_providers / llm_models / llm_routes（+ env 回退）。
@@ -19,7 +21,6 @@ import ConnectivityPanel from './system/ConnectivityPanel.vue'
 import ModelsPanel from './system/ModelsPanel.vue'
 import ProvidersPanel from './system/ProvidersPanel.vue'
 import RoutesPanel from './system/RoutesPanel.vue'
-import SchedulerPanel from './system/SchedulerPanel.vue'
 
 const activeTab = ref('providers')
 const reloadToken = ref(0)
@@ -43,9 +44,6 @@ const onTabChange = () => {
       </el-tab-pane>
       <el-tab-pane label="连通性测试" name="connectivity">
         <ConnectivityPanel :reload-token="reloadToken" />
-      </el-tab-pane>
-      <el-tab-pane label="调度器" name="scheduler">
-        <SchedulerPanel :reload-token="reloadToken" />
       </el-tab-pane>
     </el-tabs>
   </div>

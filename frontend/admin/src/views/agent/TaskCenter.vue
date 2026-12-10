@@ -11,6 +11,7 @@ import {
   startAgentTask,
   type AgentTask,
 } from '@/api/agent'
+import { listAutomationSources, type AutomationSource } from '@/api/automation'
 import {
   approveStaging,
   listStaging,
@@ -19,6 +20,7 @@ import {
 } from '@/api/industry'
 
 const router = useRouter()
+const props = defineProps<{ embedded?: boolean }>()
 const tasks = ref<AgentTask[]>([])
 const total = ref(0)
 const loading = ref(false)
@@ -29,6 +31,7 @@ const stagingLoading = ref(false)
 const creating = ref(false)
 const collectDialog = ref(false)
 const collectForm = ref({ adapter: 'shixiseng', title: '前端', max_items: 10 })
+const sources = ref<AutomationSource[]>([])
 
 const statusTag: Record<string, string> = {
   pending: 'info',
@@ -37,6 +40,23 @@ const statusTag: Record<string, string> = {
   completed: 'success',
   failed: 'danger',
   cancelled: 'info',
+}
+
+// 界面上给人看的词，不直接暴露枚举值
+const statusText: Record<string, string> = {
+  pending: '待执行',
+  running: '运行中',
+  awaiting_review: '待审批',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  archived: '已归档',
+}
+const typeText: Record<string, string> = {
+  job_collect: '岗位采集',
+  industry_automation: '行业自动化',
+  import: '数据导入',
+  noop: '冒烟测试',
 }
 
 async function loadTasks() {
@@ -146,16 +166,24 @@ function fmt(value?: string | null) {
   return value ? new Date(value).toLocaleString() : '—'
 }
 
-onMounted(loadTasks)
+onMounted(async () => {
+  await loadTasks()
+  try {
+    sources.value = (await listAutomationSources()).sources
+  } catch {
+    // 下拉退回内置两项，不阻塞列表
+  }
+})
 </script>
 
 <template>
   <div class="task-center">
     <div class="page-head">
-      <div>
-        <h2>任务中心</h2>
-        <p class="sub">行业 Agent 的任务状态、步骤时间线与汇报（F0 骨架）。</p>
+      <div v-if="!props.embedded">
+        <h2>运行记录</h2>
+        <p class="sub">行业 Agent 的任务状态、步骤与汇报；点「工作流」看每一步卡在哪。</p>
       </div>
+      <div v-else />
       <div class="head-actions">
         <el-button @click="collectDialog = true">新建采集任务</el-button>
         <el-button type="primary" :loading="creating" @click="createNoop">新建 noop 任务</el-button>
@@ -163,22 +191,34 @@ onMounted(loadTasks)
     </div>
 
     <el-table :data="tasks" v-loading="loading" stripe>
-      <el-table-column prop="id" label="ID" width="70" />
-      <el-table-column prop="task_key" label="task_key" min-width="210" show-overflow-tooltip />
-      <el-table-column prop="task_type" label="类型" width="110" />
-      <el-table-column label="状态" width="110">
+      <el-table-column prop="id" label="ID" width="64" />
+      <el-table-column prop="task_key" label="任务标识" min-width="200" show-overflow-tooltip>
+        <template #default="{ row }"><span class="mono">{{ row.task_key }}</span></template>
+      </el-table-column>
+      <el-table-column label="类型" width="104">
+        <template #default="{ row }">{{ typeText[row.task_type] || row.task_type }}</template>
+      </el-table-column>
+      <el-table-column label="状态" width="96">
         <template #default="{ row }">
-          <el-tag :type="statusTag[row.status] || 'info'">{{ row.status }}</el-tag>
+          <el-tag :type="statusTag[row.status] || 'info'">
+            {{ statusText[row.status] || row.status }}
+          </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="progress" label="进度" width="80" />
-      <el-table-column label="创建时间" width="180">
+      <el-table-column label="进度" width="72">
+        <template #default="{ row }">{{ row.progress }}%</template>
+      </el-table-column>
+      <el-table-column label="创建时间" width="170">
         <template #default="{ row }">{{ fmt(row.created_at) }}</template>
       </el-table-column>
-      <el-table-column label="汇报" min-width="220" show-overflow-tooltip>
-        <template #default="{ row }">{{ row.summary_json?.headline || row.error || '—' }}</template>
+      <el-table-column label="汇报 / 失败原因" min-width="220" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span :class="{ 'row-error': !row.summary_json?.headline && row.error }">
+            {{ row.summary_json?.headline || row.error || '—' }}
+          </span>
+        </template>
       </el-table-column>
-      <el-table-column label="操作" width="290" fixed="right">
+      <el-table-column label="操作" width="240" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">详情</el-button>
           <el-button link type="primary" @click="router.push(`/agent/tasks/${row.id}/board`)">
@@ -218,10 +258,14 @@ onMounted(loadTasks)
       <el-form label-width="90px">
         <el-form-item label="采集源">
           <el-select v-model="collectForm.adapter" style="width: 100%">
-            <el-option label="实习僧" value="shixiseng" />
-            <el-option label="BOSS 直聘" value="boss" />
-            <el-option label="BOSS 直聘（浏览器采集）" value="boss_browser" />
-            <el-option label="智联招聘" value="zhaopin" />
+            <el-option
+              v-for="item in sources"
+              :key="item.name"
+              :label="item.requires_login ? `${item.label}（需先导入登录态）` : item.label"
+              :value="item.name"
+            />
+            <el-option v-if="!sources.length" label="实习僧" value="shixiseng" />
+            <el-option v-if="!sources.length" label="BOSS 直聘（浏览器采集）" value="boss_browser" />
           </el-select>
         </el-form-item>
         <el-form-item label="关键词">
@@ -351,5 +395,13 @@ h4 {
   display: flex;
   gap: 8px;
   margin-top: 14px;
+}
+.row-error {
+  color: var(--danger);
+}
+.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-2);
 }
 </style>
