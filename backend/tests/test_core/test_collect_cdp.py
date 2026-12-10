@@ -352,9 +352,13 @@ def test_scroll_direction_and_pixels() -> None:
         return ws.sent[-1]["params"]["expression"]
 
     client.scroll("T-1", direction="down")
-    assert "window.innerHeight" in last_expression()
+    assert "scrollBy(0, window.innerHeight)" in last_expression()
     client.scroll("T-1", direction="up")
-    assert "-window.innerHeight" in last_expression()
+    assert "scrollBy(0, -window.innerHeight)" in last_expression()
+    client.scroll("T-1", direction="top")
+    assert "scrollTo(0, 0)" in last_expression(), "top 必须回到页首，而不是当成向下滚"
+    client.scroll("T-1", direction="bottom")
+    assert "scrollTo(0, document.body" in last_expression(), "bottom 必须跳到页尾"
     client.scroll("T-1", y=300)
     assert "scrollBy(0, 300)" in last_expression()
 

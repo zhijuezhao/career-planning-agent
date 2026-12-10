@@ -1,16 +1,18 @@
 """BOSS直聘浏览器适配器：用真实登录的 Chrome 只读采集岗位（不投递、不打招呼）。
 
-BossHunter 在这里只是**库**：复用它的浏览器门面（Chrome + 本机 CDP 代理）、
-页面解析脚本和薪资字体解码；翻页循环、节流、失败分类由本文件自己负责。
-它的仪表盘（8686）、SQLite、评分与投递逻辑一概不用。
+依赖关系（S4.2 起自给自足）：
+    浏览器操作走自研 CDP 客户端（`browser/cdp.py` + `browser/driver.py`），
+    页面取证脚本、字体反混淆、风控判定、城市编码都在 `collect/browser/` 下，
+    **不再依赖 BossHunter 的任何代码，也不再需要它的 Node 代理（3456）**。
+    只借它的设计经验：取证脚本按我们的字段集重写过（上游是 PolyForm 非商业许可，不复制源码）。
 
 失败表达沿用采集层约定：
 - `SourceUnavailable`：浏览器/依赖不可用，或页面结构变了无法解析（环境问题）；
 - `SourceBlocked`：出现验证码、登录失效、访问频繁、请求被拦截（立即停止，不重试、不绕过）。
 两类异常都会让任务步骤落 failed，原因写进任务记录，管理端可见。
 
-数据边界：只保留岗位字段；BossHunter 为打招呼采集的 HR 姓名/职位/活跃状态在
-`build_row` 阶段丢弃，不进 `raw_payload`。
+数据边界：只保留岗位字段。HR 姓名/职位/活跃状态**在取证脚本里就不读**
+（见 `browser/scripts.py`），比"读出来再过滤"更难出错。
 
 浏览器与额度（S3）：每次采集开始时按需启动采集专用 Chrome，结束后关闭（出错也关）；
 每打开一个岗位详情页消耗 1 个当日额度，额度用完即停止，已抓到的数据照常返回，
@@ -27,63 +29,45 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote
 
 from loguru import logger
 
 from app.core.job_agent.collect.adapters.registry import register_source
 from app.core.job_agent.collect.browser import DailyQuota, DebugChrome, default_daily_quota, default_debug_chrome
-from app.core.job_agent.collect.salary import parse_salary
+from app.core.job_agent.collect.browser.cities import NATIONWIDE_CITY_CODE, city_code
+from app.core.job_agent.collect.browser.driver import CdpDriver
+from app.core.job_agent.collect.browser.font_decode import decode_text, has_private_glyphs
+from app.core.job_agent.collect.browser.risk import describe_signal, is_login_page, normalize_risk
+from app.core.job_agent.collect.browser.scripts import (
+    JS_DETECT_RISK as JS_DETECT_COLLECTION_RISK,
+)
+from app.core.job_agent.collect.browser.scripts import (
+    JS_DISPATCH_LIST_SCROLL,
+    JS_EXTRACT_DETAIL,
+    JS_EXTRACT_LIST,
+    JS_IS_SCROLL_LIST,
+    JS_PAGE_URL,
+    job_id_from_url,
+    search_url,
+)
+from app.core.job_agent.collect.salary import parse_salary, salary_unit_is_inferred
 from app.core.job_agent.collect.types import CollectTarget, RawJobRow, SourceBlocked, SourceUnavailable
-
-try:  # 服务器不安装浏览器采集依赖：导入失败时适配器仍可注册，fetch 时明确报“不可用”
-    from bosshunter.cities import get_city_code
-    from bosshunter.collection.platforms.boss import (
-        JS_DETECT_COLLECTION_RISK,
-        JS_DISPATCH_LIST_SCROLL,
-        JS_EXTRACT_DETAIL,
-        JS_EXTRACT_LIST,
-        JS_IS_SCROLL_LIST,
-        SEARCH_URL,
-        decode_boss_text,
-        generate_boss_job_id,
-    )
-
-    _BOSSHUNTER_AVAILABLE = True
-except ImportError:  # pragma: no cover - 取决于运行环境
-    get_city_code = None  # type: ignore[assignment]
-    JS_DETECT_COLLECTION_RISK = JS_DISPATCH_LIST_SCROLL = JS_IS_SCROLL_LIST = ""
-    JS_EXTRACT_DETAIL = JS_EXTRACT_LIST = ""
-    SEARCH_URL = ""
-    decode_boss_text = None  # type: ignore[assignment]
-    generate_boss_job_id = None  # type: ignore[assignment]
-    _BOSSHUNTER_AVAILABLE = False
 
 BOSS_HOST = "https://www.zhipin.com"
 BOSS_DOMAIN = "www.zhipin.com"
 BOSS_DETAIL_PREFIX = "/job_detail/"
-NATIONWIDE_CITY_CODE = "100010000"
 
 # 节流：像真人一样翻页。列表页 3–6 秒，详情页 8–20 秒（随机）。
 LIST_DELAY_S = (3, 6)
 DETAIL_DELAY_S = (8, 20)
 RISK_CONFIRM_DELAY_S = 2.0
 
-# 页面风险信号 → 管理端可见的中文原因。任一出现立即停止。
-_RISK_REASONS = {
-    "captcha": "BOSS 出现验证码",
-    "login_required": "BOSS 登录状态已失效，请在采集专用 Chrome 中重新登录",
-    "rate_limit": "BOSS 提示访问频繁",
-    "blocked": "BOSS 拦截了请求（不代表账号被封）",
-}
-
-_PRIVATE_GLYPH = re.compile(r"[\ue000-\uf8ff]")
-_HR_FIELDS = ("hr_name", "hr_title", "hr_active")
+_DIGIT = re.compile(r"\d")
 
 
 @dataclass
 class BrowserFacade:
-    """浏览器门面：生产环境绑定 BossHunter 的 `bosshunter.browser`，测试传入假实现。"""
+    """浏览器门面：生产环境由 CDP 驱动填充（`_facade_from_driver`），测试传入假实现。"""
 
     ready: Callable[[], bool]
     new_tab: Callable[..., str | None]
@@ -94,27 +78,25 @@ class BrowserFacade:
     scroll: Callable[..., bool] | None = None
 
 
-def _bosshunter_facade() -> BrowserFacade:
-    """默认门面：`ready()` 会按需拉起本机 CDP 代理；Chrome 需已带调试端口运行。"""
-    import bosshunter.browser as bh
-    from bosshunter.browser.runtime import ensure_runtime
+def _facade_from_driver(driver: CdpDriver) -> BrowserFacade:
+    """把 CDP 驱动包成既有门面的形状。
 
+    适配器只认这 7 个同步动作；将来换成容器内浏览器，也只换 driver，不动适配器。
+    """
     return BrowserFacade(
-        ready=lambda: _BOSSHUNTER_AVAILABLE and bool(ensure_runtime()),
-        new_tab=bh.new_tab,
-        navigate=bh.navigate,
-        evaluate=bh.evaluate,
-        wait_for_load=bh.wait_for_load,
-        close_tab=bh.close_tab,
-        scroll=bh.scroll,
+        ready=driver.ready,
+        new_tab=driver.new_tab,
+        navigate=driver.navigate,
+        evaluate=driver.evaluate,
+        wait_for_load=driver.wait_for_load,
+        close_tab=driver.close_tab,
+        scroll=driver.scroll,
     )
 
 
 def _decode(value: Any) -> str:
-    text = str(value or "").strip()
-    if text and decode_boss_text is not None:
-        text = decode_boss_text(text)
-    return text
+    """统一入口：去空白 + 字体反混淆（空值返回空串，不产生 None/NoneType）。"""
+    return decode_text(value)
 
 
 def _json(raw: Any) -> Any:
@@ -130,6 +112,50 @@ def _city_of(location: str, fallback: str) -> str | None:
     """'广州·天河区' → '广州'；没有就退回搜索城市。"""
     city = location.split("·")[0].strip() if location else ""
     return city or (fallback or None)
+
+
+def _readable_salary(text: str) -> bool:
+    """能读出数字，或明确写着“面议”。只有“元”这类没有数字的文字不算。"""
+    return bool(text) and ("面议" in text or _DIGIT.search(text) is not None)
+
+
+def _resolve_salary(
+    list_salary: str, detail_salary: str
+) -> tuple[str | None, int | None, int | None, dict[str, Any]]:
+    """决定这一行用什么薪资。详情页是普通数字，优先；列表页的数字靠字体对照表翻译。
+
+    返回 `(薪资文字, 月薪下限, 月薪上限, 需要写进 raw_payload 的标记)`。
+    - 某一处的薪资残留未翻译的字体符号 → 不采用，标记 `salary_undecoded`；
+    - 某一处的薪资没有任何数字（真实试跑里出现过只剩“元”）→ 不采用，标记 `salary_unreadable` 并留下原文；
+    - 两处都读出了金额但不一致 → 以详情页为准，标记 `salary_conflict`；
+    - 金额的单位是按数量级推断的 → 标记 `salary_unit_inferred`。
+    """
+    flags: dict[str, Any] = {}
+    numeric: list[tuple[str, str, int, int]] = []
+    text_fallback: str | None = None
+    for source, text in (("detail", detail_salary), ("list", list_salary)):
+        if not text:
+            continue
+        if has_private_glyphs(text):
+            flags["salary_undecoded"] = True
+            continue
+        if not _readable_salary(text):
+            flags.setdefault("salary_unreadable", {"source": source, "text": text[:40]})
+            continue
+        low, high = parse_salary(text)
+        if low is None:
+            text_fallback = text_fallback if text_fallback is not None else text
+            continue
+        numeric.append((source, text, low, high))
+
+    if not numeric:
+        return text_fallback, None, None, flags
+    _source, text, low, high = numeric[0]
+    if len(numeric) == 2 and (numeric[0][2], numeric[0][3]) != (numeric[1][2], numeric[1][3]):
+        flags["salary_conflict"] = {numeric[1][0]: numeric[1][1], numeric[0][0]: text}
+    if salary_unit_is_inferred(text):
+        flags["salary_unit_inferred"] = True
+    return text, low, high, flags
 
 
 def _is_internship(title: str, tags: list[str], recruitment_type: str) -> bool:
@@ -163,12 +189,7 @@ def build_row(
     if not title or not company or not jd:
         return None
 
-    salary = _decode(detail.get("salary") or item.get("salary"))
-    salary_undecoded = bool(salary and _PRIVATE_GLYPH.search(salary))
-    if salary_undecoded:
-        salary = ""  # 字体没解开时宁可不存，也不存一串乱码数字
-
-    low, high = parse_salary(salary) if salary else (None, None)
+    salary, low, high, salary_flags = _resolve_salary(_decode(item.get("salary")), _decode(detail.get("salary")))
     experience = _decode(detail.get("experience") or item.get("experience"))
     education = _decode(detail.get("education") or item.get("education"))
     tags = [_decode(tag) for tag in (item.get("tags") or []) if _decode(tag)]
@@ -178,7 +199,7 @@ def build_row(
         if part
     )
 
-    job_id = generate_boss_job_id(source_url) if generate_boss_job_id else path
+    job_id = job_id_from_url(source_url) or path
     company_industry = _decode(detail.get("company_industry")) or None
     return RawJobRow(
         title=title,
@@ -205,7 +226,7 @@ def build_row(
             "company_size": _decode(detail.get("company_size")) or None,
             "company_industry": company_industry,
             "recruitment_type": _decode(detail.get("recruitment_type")) or None,
-            **({"salary_undecoded": True} if salary_undecoded else {}),
+            **salary_flags,
         },
     )
 
@@ -222,19 +243,27 @@ class BossBrowserAdapter:
         quota: DailyQuota | None = None,
         sleep: Callable[[float], None] = time.sleep,
         randint: Callable[[int, int], int] = random.SystemRandom().randint,
+        driver: CdpDriver | None = None,
     ) -> None:
         self._facade = facade
         self._chrome = chrome
         self._quota = quota
+        self._driver = driver
         self.sleep = sleep
         self.randint = randint
         #: 最近一次采集提前停止的原因（例如当日额度用完）；正常结束为 None。
         self.stop_reason: str | None = None
 
     @property
+    def driver(self) -> CdpDriver:
+        if self._driver is None:
+            self._driver = CdpDriver(self.chrome)
+        return self._driver
+
+    @property
     def facade(self) -> BrowserFacade:
         if self._facade is None:
-            self._facade = _bosshunter_facade()
+            self._facade = _facade_from_driver(self.driver)
         return self._facade
 
     @property
@@ -250,20 +279,18 @@ class BossBrowserAdapter:
         return self._quota
 
     async def fetch(self, target: CollectTarget) -> list[RawJobRow]:
-        # BossHunter 的浏览器门面是同步的：放进线程，避免卡住事件循环。
+        # 浏览器门面是同步的：放进线程，避免卡住事件循环。
         return await asyncio.to_thread(self._collect, target)
 
     def _collect(self, target: CollectTarget) -> list[RawJobRow]:
-        if not _BOSSHUNTER_AVAILABLE:  # 服务器未安装 BossHunter：不构建门面，直接报不可用
-            raise SourceUnavailable(
-                "采集浏览器不可用：需要在开发机安装 Chrome 与 BossHunter 依赖（见 scripts/dev/setup-host-backend.ps1）"
-            )
         try:
             if not self.chrome.open():
                 raise SourceUnavailable("采集 Chrome 未能启动，请检查 Chrome 安装与调试端口设置")
             return self._collect_with_browser(target)
         finally:
-            # 无论成功、风控停止还是解析失败，都结束这次浏览器使用。
+            # 无论成功、风控停止还是解析失败，都断开 CDP 连接并结束这次浏览器使用。
+            # 先断连接再关浏览器：避免关进程时留下半开的 WebSocket。
+            self.driver.close()
             self.chrome.close()
 
     def _quota_exhausted(self) -> str:
@@ -272,18 +299,20 @@ class BossBrowserAdapter:
     def _collect_with_browser(self, target: CollectTarget) -> list[RawJobRow]:
         if not self.facade.ready():
             raise SourceUnavailable(
-                "采集浏览器不可用：需要在开发机安装 Chrome 与 BossHunter 依赖（见 scripts/dev/setup-host-backend.ps1）"
+                f"采集浏览器不可用：调试端口 {self.driver.port} 上没有 Chrome 调试端点"
+                "（确认浏览器已启动，或该端口被别的程序占用）"
             )
-        city_code = NATIONWIDE_CITY_CODE
-        if get_city_code is not None:
-            city_code = get_city_code(target.city) or NATIONWIDE_CITY_CODE
-        search_url = SEARCH_URL.format(keyword=quote(target.title), city_code=city_code)
+        code = city_code(target.city)
+        if code is None:
+            code = NATIONWIDE_CITY_CODE
+            logger.warning("城市未收录，回退到全国 | city={} | 可在 browser/cities.py 补一行", target.city)
+        search_page = search_url(target.title, code)
         limit = max(1, target.max_items)
         logger.info(
             "BOSS browser collect start | keyword={} | city={}({}) | limit={}",
             target.title,
             target.city,
-            city_code,
+            code,
             limit,
         )
 
@@ -294,7 +323,7 @@ class BossBrowserAdapter:
             if self.quota.exhausted():
                 # 一开始就没有额度：直接报原因，连搜索页都不打开。
                 raise SourceUnavailable(self._quota_exhausted())
-            worker = self.facade.new_tab(search_url, background=True)
+            worker = self.facade.new_tab(search_page, background=True)
             if not worker:
                 raise SourceUnavailable("无法打开 BOSS 搜索页")
             for page in range(1, max(1, target.max_pages) + 1):
@@ -302,7 +331,7 @@ class BossBrowserAdapter:
                     if self.facade.evaluate(worker, JS_IS_SCROLL_LIST) is True:
                         self._scroll_more(worker)
                     else:
-                        self.facade.navigate(worker, f"{search_url}&page={page}")
+                        self.facade.navigate(worker, search_url(target.title, code, page=page))
                 self.sleep(self.randint(*LIST_DELAY_S))
                 self.facade.wait_for_load(worker, timeout=10)
                 self._raise_if_risk(worker)
@@ -331,7 +360,7 @@ class BossBrowserAdapter:
                     detail = _json(self.facade.evaluate(detail_tab, JS_EXTRACT_DETAIL))
                     if not isinstance(detail, dict):
                         raise SourceUnavailable("BOSS 详情页无法解析，页面结构可能已变化")
-                    row = build_row(item, detail, target=target, keyword=target.title, city_code=city_code)
+                    row = build_row(item, detail, target=target, keyword=target.title, city_code=code)
                     if row is None:
                         logger.warning("BOSS 行缺少链接/标题/公司/JD，已跳过 | url={}", item["url"])
                         continue
@@ -362,15 +391,16 @@ class BossBrowserAdapter:
         signal = self._risk_kind(self.facade.evaluate(tab, JS_DETECT_COLLECTION_RISK))
         if signal is None or signal["kind"] != first["kind"]:
             return
-        reason = _RISK_REASONS.get(signal["kind"], "BOSS 检测到风险")
-        raise SourceBlocked(f"{reason}，本轮采集已停止（{signal['evidence']}）")
+        # 登录页上有“验证码登录”字样，会被检测脚本归为验证码；
+        # 对使用者必须说成"需要重新登录"（话术在 risk.describe_signal 里统一）。
+        raise SourceBlocked(describe_signal(signal, login_page=self._is_login_page(tab)))
+
+    def _is_login_page(self, tab: str) -> bool:
+        return is_login_page(self.facade.evaluate(tab, JS_PAGE_URL))
 
     @staticmethod
     def _risk_kind(raw: Any) -> dict[str, str] | None:
-        value = _json(raw)
-        if not isinstance(value, dict) or not value.get("risk"):
-            return None
-        return {"kind": str(value["risk"]), "evidence": str(value.get("evidence") or "unspecified")}
+        return normalize_risk(raw)
 
 
 __all__ = [

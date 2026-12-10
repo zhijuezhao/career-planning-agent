@@ -8,7 +8,7 @@ from app.core.job_agent.collect.adapters.boss import BossAdapter
 from app.core.job_agent.collect.adapters.registry import JOB_SOURCE_ADAPTERS
 from app.core.job_agent.collect.adapters.shixiseng import _parse_detail
 from app.core.job_agent.collect.gates import screen
-from app.core.job_agent.collect.salary import parse_salary
+from app.core.job_agent.collect.salary import parse_salary, salary_unit_is_inferred
 from app.core.job_agent.collect.types import CollectTarget, RawJobRow, SourceUnavailable
 
 
@@ -20,10 +20,35 @@ from app.core.job_agent.collect.types import CollectTarget, RawJobRow, SourceUna
         ("1.5-2万/月", (15000, 20000)),
         ("面议", (None, None)),
         (None, (None, None)),
+        # 页面没写单位：按数量级推断。≥100 按元，<100 按千元
+        ("8-12", (8000, 12000)),
+        ("1.5-2.5", (1500, 2500)),
+        ("8000-12000", (8000, 12000)),
+        ("15-25K·13薪", (15000, 25000)),
+        ("150-300元/天", (3300, 6600)),
+        ("200-300/天", (4400, 6600)),  # 日结没有单位：按元/天，不能套用“<100 算千元”
+        ("80-100/天", (1760, 2200)),  # 日薪低于 100 也一样按元/天
     ],
 )
 def test_parse_salary(raw, expected):
     assert parse_salary(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "inferred"),
+    [
+        ("8-12", True),
+        ("8000-12000", True),
+        ("8-12K", False),
+        ("1.5-2万", False),
+        ("150-300/天", True),
+        ("面议", False),
+        ("元", False),
+        (None, False),
+    ],
+)
+def test_salary_unit_is_inferred_only_when_the_page_omits_the_unit(raw, inferred):
+    assert salary_unit_is_inferred(raw) is inferred
 
 
 def test_screen_rejects_short_description_and_bad_domain():

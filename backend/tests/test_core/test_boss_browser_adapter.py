@@ -25,7 +25,8 @@ from app.core.job_agent.collect.adapters.boss_browser import (
 )
 from app.core.job_agent.collect.adapters.registry import get_source
 from app.core.job_agent.collect.browser import DailyQuota
-from app.core.job_agent.collect.types import CollectTarget, SourceBlocked, SourceUnavailable
+from app.core.job_agent.collect.browser.driver import CdpDriver
+from app.core.job_agent.collect.types import CollectTarget, RawJobRow, SourceBlocked, SourceUnavailable
 
 LIST_ITEM = {
     "title": "前端开发工程师",
@@ -223,6 +224,84 @@ def test_build_row_never_keeps_undecodable_salary() -> None:
     assert row.raw_payload.get("salary_undecoded") is True
 
 
+# ── build_row：薪资取值顺序、无数字兜底、两处交叉核对、单位推断 ───────────────
+
+
+def _salary(item_salary: Any, detail_salary: Any) -> RawJobRow:
+    row = build_row(
+        {**LIST_ITEM, "salary": item_salary},
+        {**DETAIL, "salary": detail_salary},
+        target=_target(),
+        keyword="x",
+        city_code="1",
+    )
+    assert row is not None
+    return row
+
+
+def test_build_row_prefers_the_detail_page_salary() -> None:
+    # 详情页是普通数字（可信），列表页是字体符号经静态表翻译的结果
+    # “15-25K”：1→E032、5→E036、2→E033（静态表 E031+n → 数字 n）
+    row = _salary("\ue032\ue036-\ue033\ue036K", "15-25K")
+    assert (row.salary, row.salary_min_monthly, row.salary_max_monthly) == ("15-25K", 15000, 25000)
+    assert "salary_conflict" not in row.raw_payload
+
+
+def test_build_row_falls_back_to_the_list_salary_when_detail_has_none() -> None:
+    row = _salary("15-25K", "")
+    assert (row.salary, row.salary_min_monthly, row.salary_max_monthly) == ("15-25K", 15000, 25000)
+
+
+def test_build_row_never_stores_a_salary_without_digits() -> None:
+    # 真实试跑里出现过：详情页薪资取出来只有“元”，没有任何数字
+    row = _salary("15-25K", "元")
+    assert row.salary == "15-25K", "详情页读不出数字时改用列表页能读出的薪资"
+    assert (row.salary_min_monthly, row.salary_max_monthly) == (15000, 25000)
+    assert row.raw_payload.get("salary_unreadable") == {"source": "detail", "text": "元"}
+
+
+def test_build_row_leaves_salary_empty_when_no_page_yields_digits() -> None:
+    row = _salary("元", "元")
+    assert row.salary is None, "没有数字的薪资文字不能原样入库（否则会被筛掉且无法排查）"
+    assert row.salary_min_monthly is None and row.salary_max_monthly is None
+    assert row.raw_payload.get("salary_unreadable") == {"source": "detail", "text": "元"}
+    assert "salary_undecoded" not in row.raw_payload
+
+
+def test_build_row_keeps_negotiable_salary_as_is() -> None:
+    row = _salary("", "面议")
+    assert row.salary == "面议" and row.salary_min_monthly is None
+    assert "salary_unreadable" not in row.raw_payload
+
+
+def test_build_row_trusts_the_detail_page_when_two_salaries_disagree() -> None:
+    # 列表页数字靠静态对照表翻译，对照表过期时会翻出错数字；详情页是普通数字
+    row = _salary("18-30K", "15-25K")
+    assert (row.salary_min_monthly, row.salary_max_monthly) == (15000, 25000)
+    assert row.raw_payload.get("salary_conflict") == {"list": "18-30K", "detail": "15-25K"}
+
+
+def test_build_row_does_not_flag_a_conflict_when_the_list_salary_is_not_decodable() -> None:
+    row = _salary("\ue100-\ue101K", "15-25K")
+    assert (row.salary_min_monthly, row.salary_max_monthly) == (15000, 25000)
+    assert "salary_conflict" not in row.raw_payload
+
+
+def test_build_row_marks_a_salary_whose_unit_was_inferred() -> None:
+    row = _salary("", "8-12")
+    assert (row.salary_min_monthly, row.salary_max_monthly) == (8000, 12000)
+    assert row.raw_payload.get("salary_unit_inferred") is True
+    row = _salary("", "8-12K")
+    assert "salary_unit_inferred" not in row.raw_payload
+
+
+def test_an_unreadable_salary_does_not_get_rejected_by_the_gate() -> None:
+    from app.core.job_agent.collect.gates import screen
+
+    ok, code, _ = screen(_salary("元", "元"))
+    assert ok and code is None, f"读不出薪资的岗位应按“薪资未知”放行，而不是被丢弃：{code}"
+
+
 # ── fetch（用假浏览器）───────────────────────────────────────────────────────
 
 
@@ -295,6 +374,41 @@ async def test_fetch_stops_on_risk_signal_at_detail_page() -> None:
         await _adapter(facade).fetch(_target())
     # 详情页风险出现后不得再解析详情
     assert ("evaluate", boss_browser.JS_EXTRACT_DETAIL[:24]) not in facade.actions
+
+
+@pytest.mark.asyncio
+async def test_fetch_reports_a_expired_login_instead_of_a_captcha() -> None:
+    # 真实情况：未登录时搜索页被跳到 /web/user/，页面文字里有“验证码登录”，
+    # BossHunter 的检测脚本因此把它归为 captcha。对使用者必须说“需要重新登录”。
+    facade = FakeFacade(
+        results=[json.dumps({"risk": "captcha", "evidence": "captcha_page"})] * 2 + ["https://www.zhipin.com/web/user/"]
+    )
+    with pytest.raises(SourceBlocked, match="登录") as caught:
+        await _adapter(facade).fetch(_target())
+    assert "验证码" not in str(caught.value), "登录页不能报成验证码，否则使用者会去等一个不存在的验证码"
+    assert "重新登录" in str(caught.value)
+    assert not [a for a in facade.actions if a[0] == "navigate" and "job_detail" in str(a[1])]
+    assert sorted(facade.opened_tabs()) == sorted(a for kind, a in facade.actions if kind == "close_tab")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["https://www.zhipin.com/web/user/?ka=header-login", "https://www.zhipin.com/web/user"])
+async def test_fetch_treats_every_login_page_url_as_expired_login(url: str) -> None:
+    facade = FakeFacade(results=[json.dumps({"risk": "captcha", "evidence": "captcha_page"})] * 2 + [url])
+    with pytest.raises(SourceBlocked, match="重新登录"):
+        await _adapter(facade).fetch(_target())
+
+
+@pytest.mark.asyncio
+async def test_fetch_keeps_reporting_a_real_captcha_as_a_captcha() -> None:
+    # 页面地址不是登录页：仍按验证码处理，不得被改判成登录失效
+    facade = FakeFacade(
+        results=[json.dumps({"risk": "captcha", "evidence": "captcha_page"})] * 2
+        + ["https://www.zhipin.com/web/geek/jobs?query=%E5%89%8D%E7%AB%AF"]
+    )
+    with pytest.raises(SourceBlocked, match="验证码") as caught:
+        await _adapter(facade).fetch(_target())
+    assert "登录" not in str(caught.value)
 
 
 @pytest.mark.asyncio
@@ -408,18 +522,14 @@ async def test_fetch_closes_search_tab_when_detail_tab_cannot_be_opened() -> Non
 
 
 @pytest.mark.asyncio
-async def test_adapter_reports_unavailable_when_bosshunter_is_not_installed(monkeypatch) -> None:
-    # 服务器环境：没装 BossHunter。不能在 import 处崩，不能报一条看不懂的导入错误，
-    # 也不能去构建/触碰浏览器。
-    def _must_not_build() -> BrowserFacade:
-        raise AssertionError("依赖缺失时不得构建浏览器门面")
-
-    monkeypatch.setattr(boss_browser, "_BOSSHUNTER_AVAILABLE", False)
-    monkeypatch.setattr(boss_browser, "_bosshunter_facade", _must_not_build)
+async def test_fetch_reports_unavailable_when_no_cdp_endpoint_on_the_port() -> None:
+    # 端口是开的，但对面没有 Chrome 调试端点（或对面不是 Chrome）：
+    # 必须给一句能照着做的原因，而且不得去开标签页。
+    facade = FakeFacade(ready=False)
     chrome = FakeChrome()
-    with pytest.raises(SourceUnavailable, match="采集浏览器不可用"):
-        await BossBrowserAdapter(sleep=lambda _s: None, chrome=chrome).fetch(_target())
-    assert chrome.opens == 0, "依赖缺失时不得启动浏览器"
+    with pytest.raises(SourceUnavailable, match="调试端口"):
+        await BossBrowserAdapter(sleep=lambda _s: None, chrome=chrome, facade=facade).fetch(_target())
+    assert not [a for a in facade.actions if a[0] == "new_tab"], "端点不可用时不得开标签页"
 
 
 # ── S3：Chrome 会话与当日上限 ─────────────────────────────────────────────────
@@ -508,13 +618,18 @@ async def test_each_detail_page_costs_exactly_one_quota_unit(tmp_path) -> None:
     assert json.loads((tmp_path / "quota.json").read_text(encoding="utf-8"))["used"] == 3
 
 
-def test_default_facade_is_wired_to_bosshunter() -> None:
-    import bosshunter.browser as bh
+def test_default_facade_is_wired_to_the_cdp_driver() -> None:
+    """默认门面必须由自研 CDP 驱动填充，且滚动能力在位（滚动列表翻页要用）。"""
+    adapter = BossBrowserAdapter(chrome=FakeChrome())
+    driver = adapter.driver
+    facade = adapter.facade
 
-    facade = boss_browser._bosshunter_facade()
-    assert facade.new_tab is bh.new_tab
-    assert facade.evaluate is bh.evaluate
-    assert facade.scroll is not None, "默认门面必须绑定滚动能力（滚动列表翻页要用）"
+    assert isinstance(driver, CdpDriver)
+    assert driver.chrome is adapter.chrome, "驱动必须复用适配器持有的浏览器实例"
+    assert facade.new_tab == driver.new_tab
+    assert facade.evaluate == driver.evaluate
+    assert facade.scroll == driver.scroll
+    assert facade.scroll is not None, "滚动列表翻页依赖 scroll"
 
 
 @pytest.mark.asyncio

@@ -29,6 +29,14 @@ DEFAULT_DEBUG_PORT = 9222
 #: 页面就绪轮询间隔（秒）。0.2s ≈ 20ms 级抖动可忽略，又不会把 Chrome 打死。
 READY_POLL_INTERVAL_S = 0.2
 
+#: 四种方向滚动。列表页会监听 `scroll` 事件自己加载下一批，所以"跳到底"比"按像素滚"更有效。
+_SCROLL_SCRIPTS: dict[str, str] = {
+    "top": "window.scrollTo(0, 0); true",
+    "bottom": "window.scrollTo(0, document.body ? document.body.scrollHeight : 0); true",
+    "up": "window.scrollBy(0, -window.innerHeight); true",
+    "down": "window.scrollBy(0, window.innerHeight); true",
+}
+
 
 class CdpError(RuntimeError):
     """CDP 命令执行失败（Chrome 回了 error）。"""
@@ -317,12 +325,9 @@ class CdpClient:
         return self.wait_for_load(target_id, timeout=timeout) if wait else True
 
     def scroll(self, target_id: str, y: int = 0, direction: str = "") -> bool:
-        """滚动：给 `direction`（up/down）按屏滚，否则按像素滚。"""
-        if direction == "up":
-            script = "window.scrollBy(0, -window.innerHeight); true"
-        elif direction:
-            script = "window.scrollBy(0, window.innerHeight); true"
-        else:
+        """滚动：`top`/`bottom` 跳到两端，`up`/`down` 按屏滚，否则按像素滚。"""
+        script = _SCROLL_SCRIPTS.get(direction)
+        if script is None:
             script = f"window.scrollBy(0, {int(y)}); true"
         return self.evaluate(target_id, script) is True
 
