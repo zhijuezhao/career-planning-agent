@@ -112,6 +112,164 @@ def test_open_launches_debug_chrome_with_dedicated_profile() -> None:
     assert "about:blank" in args, "启动时不主动打开任何网站"
 
 
+def test_launcher_and_extra_args_wrap_the_browser_command() -> None:
+    """部署形态差异只体现在命令行前缀与额外参数上（容器里要 --no-sandbox / headless）。"""
+    h = Harness()
+    chrome = h.chrome(
+        launch_args=["--no-sandbox", "--headless=new"],
+        launcher=["xvfb-run", "-a"],
+    )
+
+    assert chrome.open() is True
+
+    args = h.launches[0]
+    assert args[:2] == ["xvfb-run", "-a"], "启动前缀必须在浏览器路径之前，才能包住浏览器进程"
+    assert args[2] == r"D:\fake\chrome.exe"
+    assert "--no-sandbox" in args and "--headless=new" in args, "额外参数要原样传给浏览器"
+    assert "--remote-debugging-port=9222" in args, "加参数也不能丢掉调试端口"
+
+
+def test_no_launcher_or_extra_args_by_default() -> None:
+    h = Harness()
+    h.chrome().open()
+    assert h.launches[0][0] == r"D:\fake\chrome.exe", "开发机上第一条就应该是 chrome 本身"
+    assert "--no-sandbox" not in h.launches[0], "开发机不需要（也不应该）关掉浏览器沙箱"
+
+
+def test_default_debug_chrome_reads_the_deployment_config(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    settings = SimpleNamespace(
+        collect_browser_chrome_path="/usr/bin/chromium",
+        collect_browser_profile_dir="/app/.chrome-profile-linux",
+        collect_browser_port=9222,
+        collect_browser_start_timeout_s=20.0,
+        collect_browser_extra_args="--no-sandbox --disable-dev-shm-usage --headless=new",
+        collect_browser_launcher="",
+    )
+    monkeypatch.setattr(lifecycle, "get_settings", lambda: settings)
+
+    chrome = lifecycle.default_debug_chrome()
+
+    assert chrome.chrome_path == "/usr/bin/chromium"
+    assert chrome.profile_dir == "/app/.chrome-profile-linux"
+    assert chrome.launch_args == ["--no-sandbox", "--disable-dev-shm-usage", "--headless=new"]
+    assert chrome.launcher == []
+
+
+def test_argument_split_keeps_a_quoted_path_together() -> None:
+    assert lifecycle._split_args('  --user-agent "Mozilla/5.0 (X11; Linux)" ') == [
+        "--user-agent",
+        "Mozilla/5.0 (X11; Linux)",
+    ]
+    assert lifecycle._split_args("   ") == []
+
+
+def test_spawn_puts_the_browser_in_its_own_process_group(monkeypatch) -> None:
+    """容器里 Chrome 被 xvfb-run 包着：必须自成进程组，否则关不掉真正的浏览器进程。"""
+    recorded: dict[str, Any] = {}
+
+    def fake_popen(args: list[str], **kwargs: Any) -> FakeProc:
+        recorded["args"] = args
+        recorded["kwargs"] = kwargs
+        return FakeProc(pid=1)
+
+    monkeypatch.setattr(lifecycle.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(lifecycle.os, "name", "posix")
+
+    lifecycle._spawn(["/usr/bin/chromium", "about:blank"])
+
+    assert recorded["kwargs"].get("start_new_session") is True
+
+
+def test_close_process_kills_the_whole_group_when_the_child_outlives_the_wrapper(monkeypatch) -> None:
+    import signal
+
+    # Windows 上没有 SIGKILL 常量（那条分支只在 Linux 上跑），代码里回退到 SIGTERM
+    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+    calls: list[tuple[int, int]] = []
+    proc = FakeProc(pid=9001)
+
+    def fake_killpg(pgid: int, sig: int) -> None:
+        calls.append((pgid, sig))
+
+    monkeypatch.setattr(lifecycle.os, "name", "posix")
+    monkeypatch.setattr(lifecycle.os, "getpgid", lambda pid: 9001, raising=False)
+    monkeypatch.setattr(lifecycle.os, "killpg", fake_killpg, raising=False)
+
+    lifecycle._close_process(proc)
+
+    assert calls[0] == (9001, signal.SIGTERM), "先礼貌结束整个进程组"
+    assert calls[-1] == (9001, sigkill), "包装进程退了但浏览器还在：补 SIGKILL，不留孤儿"
+
+
+def test_close_process_does_not_sigkill_when_the_group_is_already_gone(monkeypatch) -> None:
+    import signal
+
+    calls: list[tuple[int, int]] = []
+    proc = FakeProc(pid=9002)
+
+    def fake_killpg(pgid: int, sig: int) -> None:
+        if sig == 0:
+            raise ProcessLookupError  # 探活失败 = 组里已经没进程了
+        calls.append((pgid, sig))
+
+    monkeypatch.setattr(lifecycle.os, "name", "posix")
+    monkeypatch.setattr(lifecycle.os, "getpgid", lambda pid: 9002, raising=False)
+    monkeypatch.setattr(lifecycle.os, "killpg", fake_killpg, raising=False)
+
+    lifecycle._close_process(proc)
+
+    assert [sig for _pgid, sig in calls] == [signal.SIGTERM], "已经退干净的进程组不该再挨 SIGKILL"
+
+
+def test_stale_profile_lock_from_another_host_is_cleared(tmp_path) -> None:
+    """容器重建后主机名变了，旧锁会让 Chrome 永远拒绝启动（真机复现过）。"""
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+        (profile / name).write_text("旧进程留下的")
+
+    lifecycle._clear_stale_profile_lock(profile, readlink=lambda _p: "cb6eaf02e7f0-777")
+
+    assert not (profile / "SingletonLock").exists(), "别的机器留下的锁必须清掉"
+    assert not (profile / "SingletonCookie").exists()
+
+
+def test_live_profile_lock_on_the_same_host_is_respected(tmp_path) -> None:
+    import os
+    import socket
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "SingletonLock").write_text("lock")
+
+    with pytest.raises(SourceUnavailable, match="正被另一个进程使用"):
+        lifecycle._clear_stale_profile_lock(profile, readlink=lambda _p: f"{socket.gethostname()}-{os.getpid()}")
+
+    assert (profile / "SingletonLock").exists(), "同机还活着的锁不能动"
+
+
+def test_profile_without_lock_is_left_alone(tmp_path) -> None:
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    lifecycle._clear_stale_profile_lock(profile)  # 不抛异常即可
+    assert list(profile.iterdir()) == []
+
+
+@pytest.mark.skipif(lifecycle.os.name == "nt", reason="需要符号链接权限，Linux/CI 覆盖")
+def test_open_clears_a_stale_lock_before_launching(tmp_path) -> None:
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "SingletonLock").symlink_to("old-container-4242")
+    h = Harness()
+
+    assert h.chrome(profile_dir=str(profile)).open() is True
+
+    assert len(h.launches) == 1, "清掉锁之后必须照常启动"
+    assert not (profile / "SingletonLock").exists()
+
+
 def test_open_uses_running_chrome_and_never_closes_it() -> None:
     h = Harness(listening=True)
     chrome = h.chrome()
@@ -478,3 +636,4 @@ def test_login_mode_reports_a_chrome_that_cannot_start() -> None:
     code = script.main(["--login"], chrome=LoginChrome(ready=False), out=lines.append, ask=lambda _m: "")
     assert code == 1
     assert any("Chrome 启动失败" in line for line in lines)
+

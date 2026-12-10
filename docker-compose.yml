@@ -78,10 +78,20 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/career_planning
       REDIS_URL: redis://redis:6379/0
+      # 采集浏览器（S4.3）：用镜像自带的 chromium，Xvfb 撑虚拟屏跑"有头"浏览器
+      #（headless 的 UA 会带 HeadlessChrome，等于自报家门）。
+      # 浏览器配置目录单独放命名卷：Linux 上的 Cookie 加密方式与 Windows 不同，
+      # 不能直接复用宿主的 .chrome-profile（那边是绑定的 Windows 目录）。
+      COLLECT_BROWSER_CHROME_PATH: /usr/bin/chromium
+      COLLECT_BROWSER_PROFILE_DIR: /app/.chrome-profile-linux
+      COLLECT_BROWSER_LAUNCHER: "xvfb-run -a"
+      COLLECT_BROWSER_EXTRA_ARGS: "--no-sandbox --disable-dev-shm-usage --lang=zh-CN --accept-lang=zh-CN,zh"
     ports:
       - "8002:8001"
     volumes:
       - ./backend:/app/backend
+      # 采集专用浏览器配置（登录态在这里长期保留，重建容器不丢）
+      - chrome_profile:/app/.chrome-profile-linux
       # 2026-09-30（P8）：移除 `uploads:/app/uploads` —— 该命名卷**从未被写入过**
       # （实测 0 文件）。上传实际落在上面那个 bind mount 内：宿主 `./backend/uploads`。
     depends_on:
@@ -95,6 +105,7 @@ services:
 volumes:
   pgdata:
   redisdata:
+  chrome_profile:
   # 2026-09-30（P8）：`uploads:` 卷声明已删 —— 从未被使用，纯死重量。
   admin_frontend_dist:
   student_frontend_dist:

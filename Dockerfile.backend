@@ -33,6 +33,22 @@ RUN pip install --upgrade pip -i https://pypi.tuna.tsinghua.edu.cn/simple && \
 #     `.[link-enrich]`，不参与主链路版本一致性；容器里装固定版。
 RUN pip install --no-cache-dir "trafilatura==2.0.0"
 
+# 采集用浏览器（S4.3，2026-12-10）：
+#   浏览器进镜像，采集任务开始时才拉起一个 chromium、任务结束立刻关掉，
+#   因此宿主不需要单独开 Chrome、也不需要额外的采集端口（CDP 只绑容器内 127.0.0.1）。
+#   为什么装 xvfb：headless 模式会把 UA 写成 "HeadlessChrome/…"，这是最直白的
+#   反爬特征；用 Xvfb 撑一块虚拟屏幕跑"有头"浏览器，UA 就是普通 Chrome。
+#   字体（fonts-noto-cjk）让中文页面正常渲染，排查问题时所见即所得。
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        chromium \
+        xvfb \
+        xauth \
+        fonts-noto-cjk \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && /usr/bin/chromium --version \
+    && xvfb-run --help > /dev/null
+
 # Copy application code
 COPY backend/ /app/backend/
 

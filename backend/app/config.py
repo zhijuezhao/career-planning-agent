@@ -211,6 +211,14 @@ class Settings(BaseSettings):
     collect_browser_profile_dir: str = "./.chrome-profile"  # 采集专用配置目录（登录态保存在这里）
     collect_browser_state_file: str = "./.state/boss_browser_quota.json"  # 当日计数，跨进程共享
     collect_browser_start_timeout_s: float = 20.0
+    # 部署形态差异只体现在这两项上（S4.3）：
+    # - 开发机：留空即可，直接拉起本机 Chrome（有桌面、有真实显示器）。
+    # - 容器内：chrome_path 指向 /usr/bin/chromium，
+    #   extra_args 至少要有 --no-sandbox（容器默认禁止用户命名空间沙箱）
+    #   与 --disable-dev-shm-usage（/dev/shm 默认只有 64MB，大页面会崩）；
+    #   launcher 留空表示用 headless 模式，不需要虚拟显示器（要 headful 时填 "xvfb-run -a"）。
+    collect_browser_extra_args: str = ""  # 空格分隔，如 "--no-sandbox --disable-dev-shm-usage --headless=new"
+    collect_browser_launcher: str = ""  # 空格分隔的启动前缀，如 "xvfb-run -a"
     industry_report_min_samples: int = 10
     # 登录态只从环境变量读取；不落库、不写日志、不自动续期。
     boss_cookie: str = ""
