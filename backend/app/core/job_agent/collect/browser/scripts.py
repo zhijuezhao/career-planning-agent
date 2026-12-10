@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import re
 from urllib.parse import quote, urlencode
 
 BOSS_HOST = "https://www.zhipin.com"
@@ -57,6 +58,39 @@ def job_id_from_url(url: str) -> str:
     if name.endswith(".html"):
         name = name[: -len(".html")]
     return name or path or str(url or "").strip()
+
+
+#: 详情页路径（允许百分号编码，但不允许再带子路径）。
+_DETAIL_PATH = re.compile(r"^/job_detail/([^/?#]+?)(?:\.html)?/?$")
+
+
+def public_job_url(url_or_path: str) -> str | None:
+    """把采集到的详情页地址规范成**可对外展示的公开链接**。
+
+    为什么必须规范化：BOSS 列表里的 href 常常带 `?lid=...&securityId=...` 这类
+    会话/风控参数，它们会过期，也可能和登录态绑定——直接展示给用户，点开就是 404
+    或者别人的会话。这里只保留"主机 + /job_detail/<id>.html"，与登录态无关。
+
+    非详情页地址（搜索页、公司页、空值）返回 None，调用方据此跳过这一行。
+    """
+    raw = str(url_or_path or "").strip()
+    if not raw:
+        return None
+    # 去掉查询串与锚点，再去掉协议/主机的干扰。
+    path = raw.split("#", 1)[0].split("?", 1)[0].rstrip("/")
+    if path.startswith(BOSS_HOST):
+        path = path[len(BOSS_HOST):]
+    if path.startswith("./"):
+        path = path[2:]
+    if not path.startswith("/"):
+        path = "/" + path
+    matched = _DETAIL_PATH.match(path)
+    if not matched:
+        return None
+    job_id = matched.group(1).removesuffix(".html")
+    if not job_id:
+        return None
+    return f"{BOSS_HOST}/job_detail/{job_id}.html"
 
 #: 搜索页是否已经渲染出岗位卡片（用于"开了页但没内容"的早期判定）。
 JS_SEARCH_READY = """
@@ -220,5 +254,6 @@ __all__ = [
     "SEARCH_URL",
     "filter_query",
     "job_id_from_url",
+    "public_job_url",
     "search_url",
 ]

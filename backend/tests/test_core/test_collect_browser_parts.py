@@ -14,6 +14,7 @@ import json
 from typing import Any
 
 import pytest
+from app.core.job_agent.collect.adapters.boss_browser import build_row
 from app.core.job_agent.collect.browser import cities
 from app.core.job_agent.collect.browser import driver as driver_module
 from app.core.job_agent.collect.browser.cdp import CdpEndpoint, CdpError, CdpEvaluationError
@@ -32,9 +33,10 @@ from app.core.job_agent.collect.browser.scripts import (
     JS_EXTRACT_DETAIL,
     JS_EXTRACT_LIST,
     job_id_from_url,
+    public_job_url,
     search_url,
 )
-from app.core.job_agent.collect.types import SourceUnavailable
+from app.core.job_agent.collect.types import CollectTarget, SourceUnavailable
 
 
 # ── 字体反混淆 ──────────────────────────────────────────────────────────────
@@ -153,6 +155,55 @@ def test_job_id_from_url_handles_detail_paths() -> None:
     assert job_id_from_url("https://www.zhipin.com/job_detail/abc123.html") == "abc123"
     assert job_id_from_url("https://www.zhipin.com/job_detail/abc123") == "abc123"
     assert job_id_from_url("") == ""
+
+
+def test_public_job_url_strips_session_params_and_keeps_only_the_detail_path() -> None:
+    """展示给用户的链接必须是"不带 token/安全参数"的公开地址：会话过期也能打开。"""
+    assert (
+        public_job_url("https://www.zhipin.com/job_detail/abc123.html?lid=3&securityId=XYZ&sessionId=1")
+        == "https://www.zhipin.com/job_detail/abc123.html"
+    )
+    assert public_job_url("/job_detail/abc123.html?lid=1#top") == "https://www.zhipin.com/job_detail/abc123.html"
+    assert public_job_url("job_detail/abc123.html") == "https://www.zhipin.com/job_detail/abc123.html"
+    assert public_job_url("https://www.zhipin.com/job_detail/abc123") == "https://www.zhipin.com/job_detail/abc123.html"
+    # 非详情页 / 空值 / 再往下钻子路径：都不是可展示的岗位链接
+    assert public_job_url("https://www.zhipin.com/web/geek/job?query=前端") is None
+    assert public_job_url("") is None
+    assert public_job_url("https://www.zhipin.com/job_detail/abc123.html/sub") is None
+
+
+def test_build_row_uses_the_public_link_and_records_the_boss_id() -> None:
+    target = CollectTarget(task_id=1, industry_code="internet", title="前端开发", city="广州")
+    item = {
+        "title": "前端开发工程师",
+        "salary": "\\ue032\\ue036-\\ue033\\ue036K",
+        "experience": "3-5年",
+        "education": "本科",
+        "tags": ["3-5年", "本科"],
+        "company": "示例科技",
+        "location": "广州·天河区",
+        "url": "/job_detail/abc123.html?lid=7&securityId=TokenOnlyForThisSession",
+    }
+    detail = {
+        "title": "前端开发工程师",
+        "salary": "15-25K",
+        "experience": "3-5年",
+        "education": "本科",
+        "jd": "负责 Web 前端开发，熟悉 React。" * 3,
+        "company": "示例科技",
+        "company_size": "100-499人",
+        "company_industry": "互联网",
+        "recruitment_type": "experienced",
+        "url": "/job_detail/abc123.html",
+    }
+
+    row = build_row(item, detail, target=target, keyword="前端开发", city_code="101280100")
+
+    assert row is not None
+    assert row.source_url == "https://www.zhipin.com/job_detail/abc123.html"
+    assert "securityId" not in row.source_url and "lid=" not in row.source_url
+    assert row.raw_payload["boss_id"] == "abc123"
+    assert row.salary == "15-25K" and (row.salary_min_monthly, row.salary_max_monthly) == (15000, 25000)
 
 
 def test_detail_script_never_extracts_hr_fields() -> None:

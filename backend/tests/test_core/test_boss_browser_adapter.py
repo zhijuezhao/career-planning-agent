@@ -127,7 +127,8 @@ def _ok_sequence(items: list[dict], detail: dict | None = None, second_page: boo
         seq.append(json.dumps({"risk": None}))
         seq.append(json.dumps(detail or DETAIL))
     if second_page:
-        seq += [False, json.dumps({"risk": None}), json.dumps([])]
+        # 第 2 页没有新岗位：空读要连读 3 次才会被当成"真的没有更多"
+        seq += [False, json.dumps({"risk": None}), json.dumps([]), json.dumps([]), json.dumps([])]
     return seq
 
 
@@ -317,16 +318,66 @@ async def test_fetch_returns_rows_closes_tabs_and_sleeps_like_a_human() -> None:
     rows = await _adapter(facade).fetch(_target())
 
     assert [row.source_url.rsplit("/", 1)[-1] for row in rows] == ["abc123.html", "def456.html"]
-    # 共 4 次等待：第 1 页列表、2 个详情、第 2 页列表
+    # 共 4 次人类节流等待：第 1 页列表、2 个详情、第 2 页列表；外加 2 次空读重试等待
     list_delays = [delay for delay in facade.delays if 3 <= delay <= 6]
     detail_delays = [delay for delay in facade.delays if 8 <= delay <= 20]
-    assert len(facade.delays) == 4, facade.delays
+    retry_delays = [delay for delay in facade.delays if delay == 1.5]
+    assert len(facade.delays) == 6, facade.delays
     assert len(list_delays) == 2, facade.delays  # 列表页 3–6 秒
     assert len(detail_delays) == 2, facade.delays  # 详情页 8–20 秒
-    assert len(facade.delays) == len(list_delays) + len(detail_delays), "不允许出现范围外的等待"
+    assert len(retry_delays) == 2, "第 2 页是空的：要等 1.5 秒再读一次"
+    assert len(facade.delays) == len(list_delays) + len(detail_delays) + len(retry_delays)
     opened = facade.opened_tabs()
     closed = [a for kind, a in facade.actions if kind == "close_tab"]
     assert opened and sorted(opened) == sorted(closed), "自己开的标签页必须全部关闭"
+
+
+@pytest.mark.asyncio
+async def test_an_empty_list_is_retried_before_concluding_there_are_no_jobs() -> None:
+    """真机出现过：readyState 已 complete，但卡片还没铺出来 → 被当成"没有岗位"，静默 0 条。"""
+    facade = FakeFacade(
+        results=[
+            json.dumps({"risk": None}),
+            json.dumps([]),
+            json.dumps([]),
+            json.dumps([LIST_ITEM]),
+            json.dumps({"risk": None}),
+            json.dumps(DETAIL),
+            False,
+            json.dumps({"risk": None}),
+            json.dumps([LIST_ITEM]),
+        ]
+    )
+
+    rows = await _adapter(facade).fetch(_target())
+
+    assert len(rows) == 1, "慢加载后铺出来的卡片必须被抓到"
+    assert facade.delays.count(1.5) == 2, f"两次空读各等一次再读：{facade.delays}"
+
+
+@pytest.mark.asyncio
+async def test_a_permanently_empty_list_returns_nothing_and_costs_no_quota(tmp_path) -> None:
+    # 三页都能读到空：当成真的没有岗位，不报错、不打开详情页、不消耗额度。
+    facade = FakeFacade(
+        results=[
+            json.dumps({"risk": None}),
+            json.dumps([]),
+            json.dumps([]),
+            json.dumps([]),
+            False,
+            json.dumps({"risk": None}),
+            json.dumps([]),
+            json.dumps([]),
+            json.dumps([]),
+        ]
+    )
+    quota = _quota(tmp_path, 10)
+
+    rows = await _adapter(facade, quota=quota).fetch(_target())
+
+    assert rows == []
+    assert quota.used() == 0, "没读到岗位就不该消耗额度"
+    assert [a for a in facade.actions if a[0] == "new_tab" and "job_detail" in str(a[1])] == []
 
 
 @pytest.mark.asyncio
@@ -419,6 +470,8 @@ async def test_fetch_ignores_a_risk_signal_that_does_not_repeat() -> None:
             json.dumps({"risk": "captcha", "evidence": "unit"}),
             json.dumps({"risk": None}),
             json.dumps([]),
+            json.dumps([]),
+            json.dumps([]),
         ]
     )
     assert await _adapter(facade).fetch(_target()) == []
@@ -444,7 +497,7 @@ async def test_fetch_raises_unavailable_when_list_cannot_be_parsed() -> None:
 
 @pytest.mark.asyncio
 async def test_fetch_returns_empty_when_search_has_no_jobs() -> None:
-    facade = FakeFacade(results=[json.dumps({"risk": None}), json.dumps([])])
+    facade = FakeFacade(results=[json.dumps({"risk": None})] + [json.dumps([])] * 3)
     assert await _adapter(facade).fetch(_target()) == []
 
 
@@ -497,7 +550,8 @@ async def test_fetch_uses_scrolling_instead_of_page_url_for_scroll_lists() -> No
     # 滚动后适配器会调用一次站点自己的滚动脚本，所以预设里多放一个占位返回
     facade = FakeFacade(
         with_scroll=True,
-        results=_ok_sequence([LIST_ITEM], second_page=False) + [True, None, json.dumps({"risk": None}), json.dumps([])],
+        results=_ok_sequence([LIST_ITEM], second_page=False)
+        + [True, None, json.dumps({"risk": None}), json.dumps([]), json.dumps([]), json.dumps([])],
     )
     await _adapter(facade).fetch(_target())
     assert not [a for a in facade.actions if a[0] == "navigate" and "page=2" in str(a[1])]
