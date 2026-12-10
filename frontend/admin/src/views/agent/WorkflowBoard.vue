@@ -212,6 +212,16 @@ onBeforeUnmount(stopPolling)
       </p>
     </el-card>
 
+    <el-card v-if="board?.task.summary_text" class="inspector summary-card" shadow="never">
+      <template #header>
+        <div class="inspector-head">
+          <span><b>这次跑出了什么</b></span>
+          <span class="node-status">完成后自动生成</span>
+        </div>
+      </template>
+      <pre class="summary-text">{{ board.task.summary_text }}</pre>
+    </el-card>
+
     <div class="legend">
       <span v-for="(text, key) in STATUS_TEXT" :key="key" class="legend-item">
         <i :class="`dot is-${key}`"></i>{{ text }}
@@ -412,6 +422,18 @@ onBeforeUnmount(stopPolling)
   border-radius: 6px;
   padding: 4px 8px;
   font-size: 12px;
+}
+.summary-card {
+  margin-top: 12px;
+}
+.summary-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ink-2);
 }
 .legend {
   display: flex;
