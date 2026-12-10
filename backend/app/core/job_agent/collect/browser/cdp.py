@@ -1,0 +1,362 @@
+"""自研 CDP 客户端（S4.1）：后端直接用 WebSocket 操作 Chrome，不再经过 Node 代理。
+
+为什么要自己写这一层：
+    BossHunter 的 `cdp-proxy.mjs`（3456 端口）本质是把 CDP 的 WebSocket 包成 HTTP，
+    因为它的 Python 侧只有 httpx。我们已经有 `websockets`，这层胶水可以省掉；
+    省掉之后"跨机器喊话"的端口和常驻进程同时消失（见 docs/自动化采集-重构规划-2026-12-10.md §3）。
+
+设计边界：
+    * 只做浏览器原语（建/关标签页、导航、执行 JS、滚动、读页面信息），不含任何 BOSS 业务逻辑；
+    * 同步实现：采集适配器跑在线程池里（`anyio.to_thread`），沿用同步语义，不把事件循环掺进来；
+    * 失败语义分层：`CdpUnavailable`（连不上/没 Chrome）、`CdpError`（命令被拒）、
+      `CdpEvaluationError`（页面脚本自己抛异常）、`CdpTimeout`（等不到响应）。
+      上层据此区分"环境没装浏览器"和"页面代码出错"，不再统一报"采集失败"。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+import httpx
+from loguru import logger
+
+#: 默认调试端口。Chrome 也可以从 9229 / 9333 起来，探测顺序由调用方决定。
+DEFAULT_DEBUG_PORT = 9222
+#: 页面就绪轮询间隔（秒）。0.2s ≈ 20ms 级抖动可忽略，又不会把 Chrome 打死。
+READY_POLL_INTERVAL_S = 0.2
+
+
+class CdpError(RuntimeError):
+    """CDP 命令执行失败（Chrome 回了 error）。"""
+
+    def __init__(self, message: str, *, code: int | None = None, method: str | None = None) -> None:
+        self.code = code
+        self.method = method
+        super().__init__(message)
+
+
+class CdpEvaluationError(CdpError):
+    """页面里的 JS 自己抛了异常（不是协议错误）。"""
+
+
+class CdpTimeout(CdpError):
+    """等响应超时（Chrome 卡住、页面长时间不 ready、WS 半死）。"""
+
+
+class CdpUnavailable(RuntimeError):
+    """连不上 Chrome：没启动、端口没开、或调试端口被别的程序占用。"""
+
+
+@dataclass(frozen=True)
+class CdpEndpoint:
+    """一个可用的 CDP 端点。`browser` 是 Chrome 自报的版本串，用来确认对面真的是 Chrome。"""
+
+    http_url: str
+    ws_url: str
+    browser: str = ""
+
+    @property
+    def is_chrome(self) -> bool:
+        return "Chrome" in self.browser or "Chromium" in self.browser
+
+
+def normalize_http_url(url: str | None) -> str:
+    """`127.0.0.1:9222` / `http://127.0.0.1:9222/` → `http://127.0.0.1:9222`。"""
+    text = (url or "").strip().rstrip("/")
+    if not text:
+        text = f"127.0.0.1:{DEFAULT_DEBUG_PORT}"
+    if "://" not in text:
+        text = f"http://{text}"
+    return text
+
+
+def discover_endpoint(
+    http_url: str | None = None, *, timeout: float = 3.0, transport: httpx.BaseTransport | None = None
+) -> CdpEndpoint | None:
+    """查 Chrome 的 `/json/version`，拿到可以直接拨的 WebSocket 地址。
+
+    返回 None 的情况（都算"这台机器上没有可用的调试 Chrome"）：
+    * 端口没开 / 连不上；
+    * 响应不是 200；
+    * 响应里没有 `webSocketDebuggerUrl`（说明对面不是 Chrome 的调试端点）。
+    """
+    base = normalize_http_url(http_url)
+    try:
+        with httpx.Client(timeout=timeout, trust_env=False, transport=transport) as client:
+            resp = client.get(f"{base}/json/version")
+    except httpx.HTTPError as exc:
+        logger.debug("CDP 探测失败 | url={} | error={}", base, exc)
+        return None
+    if resp.status_code != 200:
+        return None
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    ws_url = str(data.get("webSocketDebuggerUrl") or "").strip()
+    if not ws_url:
+        return None
+    return CdpEndpoint(http_url=base, ws_url=ws_url, browser=str(data.get("Browser") or ""))
+
+
+def _default_connect(url: str, **kwargs: Any) -> Any:
+    """真实连接：延迟导入，测试与"没装浏览器"的环境不会因为缺依赖而导入失败。"""
+    from websockets.sync.client import connect as ws_connect
+
+    return ws_connect(url, **kwargs)
+
+
+class CdpClient:
+    """一个浏览器级 CDP 连接。
+
+    生命周期由调用方持有：`with CdpClient(ws_url) as cdp: ...`。
+    用完必须关闭——否则采集结束后 Chrome 里会残留"半开"的调试连接。
+    """
+
+    def __init__(
+        self,
+        ws_url: str,
+        *,
+        connect: Callable[..., Any] | None = None,
+        default_timeout: float = 20.0,
+        open_timeout: float = 5.0,
+    ) -> None:
+        if not (ws_url or "").strip():
+            raise CdpUnavailable("CDP WebSocket 地址为空")
+        self.ws_url = ws_url.strip()
+        self.default_timeout = default_timeout
+        self.open_timeout = open_timeout
+        self._connect = connect or _default_connect
+        self._ws: Any = None
+        self._next_id = 0
+        # target_id → 扁平化会话 id（flatten=True）。同一标签页复用，避免每次 evaluate 都重复 attach。
+        self._sessions: dict[str, str] = {}
+
+    # ── 连接管理 ────────────────────────────────────────────────────────────
+    def open(self) -> CdpClient:
+        if self._ws is not None:
+            return self
+        try:
+            # max_size=None：`Runtime.evaluate` 返回整页 JSON 时可以超过默认 1MB 上限。
+            self._ws = self._connect(self.ws_url, max_size=None, open_timeout=self.open_timeout)
+        except Exception as exc:  # noqa: BLE001 - websockets 的异常类型随版本变化，统一归为不可用
+            raise CdpUnavailable(f"连接 Chrome 调试端口失败: {exc}") from exc
+        return self
+
+    def close(self) -> None:
+        ws, self._ws = self._ws, None
+        self._sessions.clear()
+        if ws is None:
+            return
+        try:
+            ws.close()
+        except Exception as exc:  # noqa: BLE001 - 关闭失败不影响调用方
+            logger.debug("关闭 CDP 连接时出错（忽略）| error={}", exc)
+
+    @property
+    def is_open(self) -> bool:
+        return self._ws is not None
+
+    def __enter__(self) -> CdpClient:
+        return self.open()
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    # ── 协议层 ──────────────────────────────────────────────────────────────
+    def call(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        session_id: str | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """发一条 CDP 命令并等它的响应。
+
+        CDP 响应按 `id` 对号；事件（没有 id）和别的 id 一律丢弃——本客户端不做并发，
+        所以"丢弃"就是正确行为，不需要排队重放。
+        """
+        if self._ws is None:
+            raise CdpUnavailable("CDP 连接尚未建立（先 open() 或用 with 语句）")
+        timeout = self.default_timeout if timeout is None else timeout
+        self._next_id += 1
+        message_id = self._next_id
+        payload: dict[str, Any] = {"id": message_id, "method": method}
+        if params is not None:
+            payload["params"] = params
+        if session_id:
+            payload["sessionId"] = session_id
+        try:
+            self._send(payload)
+        except Exception as exc:  # noqa: BLE001 - 发送即断说明连接已废
+            raise CdpUnavailable(f"向 Chrome 发送 {method} 失败: {exc}") from exc
+        return self._wait_result(message_id, method=method, timeout=timeout)
+
+    def _send(self, payload: dict[str, Any]) -> None:
+        self._ws.send(json.dumps(payload, ensure_ascii=False))
+
+    def _wait_result(self, message_id: int, *, method: str, timeout: float) -> dict[str, Any]:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise CdpTimeout(f"等待 {method} 响应超时（{timeout:.1f}s）", method=method)
+            try:
+                raw = self._ws.recv(timeout=remaining)
+            except TimeoutError as exc:
+                raise CdpTimeout(f"等待 {method} 响应超时（{timeout:.1f}s）", method=method) from exc
+            except Exception as exc:  # noqa: BLE001 - 连接被对端关闭
+                raise CdpUnavailable(f"CDP 连接已断开（{method}）: {exc}") from exc
+            if not isinstance(raw, (str, bytes)):
+                continue
+            try:
+                message = json.loads(raw)
+            except ValueError:
+                # 坏帧不致命：继续等本次响应，直到超时。
+                logger.debug("CDP 收到无法解析的帧（忽略）| method={}", method)
+                continue
+            if not isinstance(message, dict) or message.get("id") != message_id:
+                continue
+            error = message.get("error")
+            if isinstance(error, dict):
+                raise CdpError(
+                    str(error.get("message") or "CDP 命令失败"),
+                    code=error.get("code") if isinstance(error.get("code"), int) else None,
+                    method=method,
+                )
+            result = message.get("result")
+            return result if isinstance(result, dict) else {}
+
+    # ── 标签页 ──────────────────────────────────────────────────────────────
+    def list_targets(self) -> list[dict[str, Any]]:
+        result = self.call("Target.getTargets", timeout=5)
+        targets = result.get("targetInfos")
+        return [t for t in targets if isinstance(t, dict)] if isinstance(targets, list) else []
+
+    def new_tab(self, url: str, *, background: bool = False) -> str | None:
+        result = self.call(
+            "Target.createTarget",
+            {"url": url, "background": bool(background)},
+            timeout=30,
+        )
+        target_id = result.get("targetId")
+        return str(target_id) if target_id else None
+
+    def close_tab(self, target_id: str) -> bool:
+        if not target_id:
+            return False
+        try:
+            self.call("Target.closeTarget", {"targetId": target_id}, timeout=10)
+        except CdpError as exc:
+            logger.warning("关闭标签页失败 | target={} | error={}", target_id, exc)
+            return False
+        finally:
+            self._sessions.pop(target_id, None)
+        return True
+
+    def attach(self, target_id: str) -> str:
+        """把标签页挂成扁平会话（flatten=True），返回 sessionId。已挂过就复用。"""
+        cached = self._sessions.get(target_id)
+        if cached:
+            return cached
+        if not target_id:
+            raise CdpError("target_id 为空，无法 attach")
+        result = self.call("Target.attachToTarget", {"targetId": target_id, "flatten": True}, timeout=10)
+        session_id = str(result.get("sessionId") or "")
+        if not session_id:
+            raise CdpError(f"attach 标签页失败（未返回 sessionId）: {target_id}")
+        self._sessions[target_id] = session_id
+        return session_id
+
+    # ── 页面操作 ────────────────────────────────────────────────────────────
+    def evaluate(self, target_id: str, expression: str, *, timeout: float | None = None) -> Any:
+        """在标签页里执行 JS，按值返回结果（returnByValue + awaitPromise）。"""
+        session_id = self.attach(target_id)
+        result = self.call(
+            "Runtime.evaluate",
+            {
+                "expression": expression,
+                "returnByValue": True,
+                "awaitPromise": True,
+                "userGesture": False,
+                "includeCommandLineAPI": False,
+            },
+            session_id=session_id,
+            timeout=self.default_timeout if timeout is None else timeout,
+        )
+        details = result.get("exceptionDetails")
+        if isinstance(details, dict):
+            text = details.get("text") or ""
+            exception = details.get("exception")
+            if isinstance(exception, dict) and exception.get("description"):
+                text = str(exception["description"])
+            line = details.get("lineNumber")
+            where = f"（第 {line + 1} 行）" if isinstance(line, int) else ""
+            raise CdpEvaluationError(f"页面脚本异常{where}: {text or '未知异常'}")
+        remote = result.get("result")
+        if not isinstance(remote, dict):
+            return None
+        if "value" in remote:
+            return remote["value"]
+        return remote.get("unserializableValue")
+
+    def navigate(self, target_id: str, url: str, *, wait: bool = True, timeout: float = 15.0) -> bool:
+        """导航到 url。`errorText` 非空即失败（例如 net::ERR_ABORTED）。"""
+        session_id = self.attach(target_id)
+        result = self.call("Page.navigate", {"url": url}, session_id=session_id, timeout=timeout)
+        error_text = str(result.get("errorText") or "").strip()
+        if error_text:
+            raise CdpError(f"页面导航失败: {error_text}", method="Page.navigate")
+        return self.wait_for_load(target_id, timeout=timeout) if wait else True
+
+    def scroll(self, target_id: str, y: int = 0, direction: str = "") -> bool:
+        """滚动：给 `direction`（up/down）按屏滚，否则按像素滚。"""
+        if direction == "up":
+            script = "window.scrollBy(0, -window.innerHeight); true"
+        elif direction:
+            script = "window.scrollBy(0, window.innerHeight); true"
+        else:
+            script = f"window.scrollBy(0, {int(y)}); true"
+        return self.evaluate(target_id, script) is True
+
+    def page_info(self, target_id: str, *, timeout: float = 5.0) -> dict[str, Any] | None:
+        """标题 / 地址 / 就绪状态，用于日志与诊断。"""
+        try:
+            data = self.evaluate(
+                target_id,
+                "({title: document.title, url: location.href, ready: document.readyState})",
+                timeout=timeout,
+            )
+        except CdpError as exc:
+            logger.debug("读页面信息失败 | target={} | error={}", target_id, exc)
+            return None
+        return data if isinstance(data, dict) else None
+
+    def wait_for_load(self, target_id: str, timeout: float = 10.0) -> bool:
+        """轮询 `document.readyState === 'complete'`；超时返回 False（不抛异常，交给上层决定）。"""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            try:
+                ready = self.evaluate(target_id, "document.readyState", timeout=5)
+            except CdpError as exc:
+                logger.debug("轮询页面就绪状态失败 | target={} | error={}", target_id, exc)
+                ready = None
+            if ready == "complete":
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(READY_POLL_INTERVAL_S)
+
+
+def endpoint_from_url(url: str | None) -> str:
+    """把"人写的地址"收敛成 Chrome 调试端口基址（供配置项直接用）。"""
+    base = normalize_http_url(url)
+    parsed = urlparse(base)
+    return f"{parsed.scheme}://{parsed.netloc}" if parsed.netloc else base

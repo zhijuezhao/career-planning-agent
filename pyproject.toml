@@ -22,6 +22,9 @@ python = "^3.12"
 fastapi = ">=0.141,<1"
 uvicorn = {extras = ["standard"], version = ">=0.52,<1"}
 sse-starlette = ">=3.4,<4"
+# S4.1：采集的 CDP 客户端直接 import（Chrome DevTools Protocol 走 WebSocket）。
+# 容器里实测 16.1.1 可用，本机 17.4.0；上界到 18 之前同步 API 保持兼容。
+websockets = ">=16,<18"
 
 # LangChain 生态（实测组合：langchain 1.3.18 / core 1.6.1 / openai 1.6.0 / langgraph 1.2.11）
 langchain = ">=1.3,<2"

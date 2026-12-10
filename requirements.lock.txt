@@ -27,6 +27,12 @@ fastapi==0.141.1
 uvicorn[standard]==0.52.4
 sse-starlette==3.4.10
 
+# ── 采集浏览器（S4.1）────────────────────────────────────────────────────────
+# CDP 客户端直接 import websockets（替代 BossHunter 的 Node 代理）。
+# 它原本只是 uvicorn[standard] 的传递依赖，这里显式钉住：哪天 uvicorn 换 extras，
+# 采集会在运行期才炸，而不是在安装期就暴露。
+websockets==17.4
+
 # ── LangChain 生态（必须整组一起升：它们互相卡版本）────────────────────────────
 langchain==1.3.18
 langchain-core==1.6.1
