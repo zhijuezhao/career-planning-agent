@@ -47,5 +47,5 @@ docker compose stop
 if ($LASTEXITCODE -ne 0) {
     Write-Host '[warn] docker compose stop failed (Docker may be off)' -ForegroundColor Yellow
 } else {
-    Write-Host '[ok] containers stopped (data kept; start again with start-dev.bat)' -ForegroundColor Green
+    Write-Host '[ok] containers stopped (data kept; start again with scripts/dev/start-dev.ps1)' -ForegroundColor Green
 }

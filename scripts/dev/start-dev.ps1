@@ -218,7 +218,7 @@ Write-Host "student : http://localhost:5173/"
 Write-Host "admin   : http://localhost:5174/admin/"
 Write-Host 'backend : http://localhost:8002/health'
 Write-Host 'logs    : logs/dev-student.log / logs/dev-admin.log'
-Write-Host 'stop    : double-click stop-dev.bat'
+Write-Host 'stop    : powershell -ExecutionPolicy Bypass -File scripts\dev\stop-dev.ps1'
 Write-Host '===========================' -ForegroundColor Cyan
 
 if (-not $NoBrowser -and $studentOk) {
