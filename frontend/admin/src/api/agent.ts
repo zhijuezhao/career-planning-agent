@@ -39,6 +39,56 @@ export interface AgentTaskList {
   items: AgentTask[]
 }
 
+export interface WorkflowStepSpec {
+  key: string
+  title: string
+  detail: string
+  on_failure: string
+}
+
+export interface WorkflowSpec {
+  task_type: string
+  title: string
+  purpose: string
+  steps: WorkflowStepSpec[]
+}
+
+export type BoardNodeStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'blocked'
+  | 'skipped'
+
+export interface BoardNode {
+  key: string
+  title: string
+  detail: string
+  on_failure: string
+  status: BoardNodeStatus
+  message?: string | null
+  error?: string | null
+  attempt: number
+  stats?: Record<string, unknown> | null
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface TaskBoard {
+  task: Pick<
+    AgentTask,
+    'id' | 'task_key' | 'task_type' | 'adapter' | 'status' | 'progress' | 'error' | 'summary_text'
+  > & { started_at?: string | null; finished_at?: string | null }
+  workflow: WorkflowSpec | null
+  nodes: BoardNode[]
+  counts: Record<string, number>
+  terminal: boolean
+  failed_node: string | null
+  current_node: string | null
+}
+
+
 export function listAgentTasks(params?: {
   skip?: number
   limit?: number
@@ -72,4 +122,12 @@ export function retryAgentTask(id: number) {
 
 export function cancelAgentTask(id: number) {
   return post<AgentTask>(`/admin/agent/tasks/${id}/cancel`)
+}
+
+export function listWorkflows() {
+  return get<{ workflows: WorkflowSpec[] }>('/admin/agent/tasks/workflows')
+}
+
+export function getTaskBoard(id: number) {
+  return get<TaskBoard>(`/admin/agent/tasks/${id}/board`, { timeout: 15000 })
 }

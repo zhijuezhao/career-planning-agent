@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   cancelAgentTask,
@@ -17,6 +18,7 @@ import {
   type StagingRow,
 } from '@/api/industry'
 
+const router = useRouter()
 const tasks = ref<AgentTask[]>([])
 const total = ref(0)
 const loading = ref(false)
@@ -176,9 +178,12 @@ onMounted(loadTasks)
       <el-table-column label="汇报" min-width="220" show-overflow-tooltip>
         <template #default="{ row }">{{ row.summary_json?.headline || row.error || '—' }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="230" fixed="right">
+      <el-table-column label="操作" width="290" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openDetail(row)">详情</el-button>
+          <el-button link type="primary" @click="router.push(`/agent/tasks/${row.id}/board`)">
+            工作流
+          </el-button>
           <el-button
             v-if="row.status === 'pending'"
             link
@@ -241,6 +246,12 @@ onMounted(loadTasks)
           <el-descriptions-item label="进度">{{ detail.progress }}%</el-descriptions-item>
           <el-descriptions-item label="错误">{{ detail.error || '—' }}</el-descriptions-item>
         </el-descriptions>
+
+        <div class="drawer-actions">
+          <el-button size="small" type="primary" plain @click="router.push(`/agent/tasks/${detail.id}/board`)">
+            打开工作流白板
+          </el-button>
+        </div>
 
         <h4>步骤时间线</h4>
         <el-empty v-if="!detail.steps?.length" description="还没有步骤" />
@@ -335,5 +346,10 @@ h4 {
   display: flex;
   gap: 8px;
   margin-bottom: 8px;
+}
+.drawer-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
 }
 </style>

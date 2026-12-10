@@ -83,3 +83,37 @@ def test_unknown_task_type_returns_400(client: TestClient, admin_token: str):
 
 def test_requires_admin(client: TestClient):
     assert client.get("/api/v1/admin/agent/tasks").status_code == 401
+
+
+def test_workflows_and_board(client: TestClient, admin_token: str, monkeypatch):
+    """白板：说明书可读、任务白板按说明书出节点、不存在的任务 404。"""
+    monkeypatch.setattr(agent_task_service, "schedule_task_run", lambda task_id: None)
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    workflows = client.get("/api/v1/admin/agent/tasks/workflows", headers=headers)
+    assert workflows.status_code == 200, workflows.text
+    types = {item["task_type"] for item in workflows.json()["workflows"]}
+    assert {"job_collect", "industry_automation"} <= types
+    job_collect = next(w for w in workflows.json()["workflows"] if w["task_type"] == "job_collect")
+    assert [step["key"] for step in job_collect["steps"]] == ["load_targets", "fetch_and_stage"]
+    assert all(step["on_failure"] for step in job_collect["steps"])
+
+    resp = client.post(
+        "/api/v1/admin/agent/tasks",
+        json={"task_type": "job_collect", "task_key": f"board-{_TS}", "input": {"keyword": "前端开发"}},
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    task_id = resp.json()["id"]
+    try:
+        board = client.get(f"/api/v1/admin/agent/tasks/{task_id}/board", headers=headers)
+        assert board.status_code == 200, board.text
+        data = board.json()
+        assert data["workflow"]["task_type"] == "job_collect"
+        assert [n["status"] for n in data["nodes"]] == ["pending", "pending"]
+        assert data["terminal"] is False
+
+        missing = client.get("/api/v1/admin/agent/tasks/99999999/board", headers=headers)
+        assert missing.status_code == 404
+    finally:
+        _cleanup(task_id)
