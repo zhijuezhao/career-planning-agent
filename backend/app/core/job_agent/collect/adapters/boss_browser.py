@@ -48,6 +48,7 @@ from app.core.job_agent.collect.browser.scripts import (
     JS_IS_SCROLL_LIST,
     JS_PAGE_URL,
     job_id_from_url,
+    public_job_url,
     search_url,
 )
 from app.core.job_agent.collect.salary import parse_salary, salary_unit_is_inferred
@@ -61,6 +62,10 @@ BOSS_DETAIL_PREFIX = "/job_detail/"
 LIST_DELAY_S = (3, 6)
 DETAIL_DELAY_S = (8, 20)
 RISK_CONFIRM_DELAY_S = 2.0
+# 列表是客户端渲染的：readyState=complete 之后卡片还可能没铺出来。真空页要等一等再判定，
+# 否则一次慢加载就会被误当成"没有更多岗位"，任务静默返回 0 条（真机上出现过）。
+LIST_READ_ATTEMPTS = 3
+LIST_READ_RETRY_DELAY_S = 1.5
 
 _DIGIT = re.compile(r"\d")
 
@@ -176,12 +181,12 @@ def build_row(
     detail = detail if isinstance(detail, dict) else {}
 
     # 链接以列表卡片为准（详情页就是从它打开的）；详情页的 pathname 只作兜底。
-    path = _decode(item.get("url") or detail.get("url"))
-    if path.startswith(BOSS_HOST):
-        path = path[len(BOSS_HOST) :]
-    if not path.startswith(BOSS_DETAIL_PREFIX):
+    # 必须规范成**不带查询参数**的公开链接：BOSS 的 href 常带 lid/securityId 这类
+    # 会话参数，过期后点开就是 404，展示给用户等于给了个死链。
+    raw_path = _decode(item.get("url") or detail.get("url"))
+    source_url = public_job_url(raw_path)
+    if source_url is None:
         return None
-    source_url = f"{BOSS_HOST}{path}"
 
     title = _decode(detail.get("title") or item.get("title"))[:200]
     company = _decode(detail.get("company") or item.get("company"))[:200]
@@ -199,7 +204,7 @@ def build_row(
         if part
     )
 
-    job_id = job_id_from_url(source_url) or path
+    job_id = job_id_from_url(source_url) or raw_path
     company_industry = _decode(detail.get("company_industry")) or None
     return RawJobRow(
         title=title,
@@ -335,9 +340,7 @@ class BossBrowserAdapter:
                 self.sleep(self.randint(*LIST_DELAY_S))
                 self.facade.wait_for_load(worker, timeout=10)
                 self._raise_if_risk(worker)
-                jobs = _json(self.facade.evaluate(worker, JS_EXTRACT_LIST))
-                if not isinstance(jobs, list):
-                    raise SourceUnavailable("BOSS 列表页无法解析，页面结构可能已变化")
+                jobs = self._read_list(worker)
                 fresh = [job for job in jobs if isinstance(job, dict) and job.get("url") and job["url"] not in seen]
                 if not fresh:
                     break
@@ -373,6 +376,22 @@ class BossBrowserAdapter:
             for tab in (detail_tab, worker):
                 if tab:
                     self.facade.close_tab(tab)
+
+    def _read_list(self, tab: str) -> list:
+        """读列表卡片；空结果再等一等，真的空才当"没有更多"。
+
+        页面结构变化（脚本报错/返回非列表）仍然立刻报错：那是要人来修的故障，
+        不该被当成"这页没岗位"吞掉。
+        """
+        for attempt in range(LIST_READ_ATTEMPTS):
+            jobs = _json(self.facade.evaluate(tab, JS_EXTRACT_LIST))
+            if not isinstance(jobs, list):
+                raise SourceUnavailable("BOSS 列表页无法解析，页面结构可能已变化")
+            if jobs:
+                return jobs
+            if attempt + 1 < LIST_READ_ATTEMPTS:
+                self.sleep(LIST_READ_RETRY_DELAY_S)
+        return []
 
     def _scroll_more(self, tab: str) -> None:
         """滚动列表页不认 page=N：让站点自己的滚动处理器加载下一批。"""
