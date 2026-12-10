@@ -219,6 +219,9 @@ class Settings(BaseSettings):
     #   launcher 留空表示用 headless 模式，不需要虚拟显示器（要 headful 时填 "xvfb-run -a"）。
     collect_browser_extra_args: str = ""  # 空格分隔，如 "--no-sandbox --disable-dev-shm-usage --headless=new"
     collect_browser_launcher: str = ""  # 空格分隔的启动前缀，如 "xvfb-run -a"
+    # 登录态文件：BOSS 的登录 Cookie 是**会话 Cookie**，浏览器一退出就丢，
+    # 所以不能"导入一次就完事"，而是每次任务开始时按这个文件注入（见 S4.4）。
+    collect_browser_cookie_file: str = "./.state/boss_cookies.json"
     industry_report_min_samples: int = 10
     # 登录态只从环境变量读取；不落库、不写日志、不自动续期。
     boss_cookie: str = ""

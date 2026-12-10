@@ -141,5 +141,15 @@ class CdpDriver:
             return False
         return self._client.scroll(target_id, y=y, direction=direction)
 
+    def set_cookies(self, cookies: list[dict[str, Any]]) -> int:
+        """写入 Cookie（登录态注入）。浏览器没连上时返回 0，不抛异常打断采集。"""
+        if self._client is None or not self._client.is_open:
+            return 0
+        try:
+            return self._client.set_cookies(cookies)
+        except (CdpError, CdpUnavailable) as exc:
+            logger.warning("写入 Cookie 失败 | error={}", exc)
+            return 0
+
 
 __all__ = ["CdpDriver"]

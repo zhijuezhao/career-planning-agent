@@ -31,4 +31,9 @@ def get_source(name: str) -> JobSourceAdapter:
     return cls()
 
 
-__all__ = ["JOB_SOURCE_ADAPTERS", "JobSourceAdapter", "get_source", "register_source"]
+def available_sources() -> list[str]:
+    """当前已注册的采集源名（管理端下拉、调度校验共用这一份）。"""
+    return sorted(JOB_SOURCE_ADAPTERS)
+
+
+__all__ = ["JOB_SOURCE_ADAPTERS", "JobSourceAdapter", "available_sources", "get_source", "register_source"]
