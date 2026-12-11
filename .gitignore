@@ -146,3 +146,13 @@ docs/03-验收与测试/附件/
 uploads/
 .state/
 .chrome-profile/
+
+# 个人 AI 工具接线：由本机 个人知识库 脚本写进各编辑器的规则文件，
+# 内容是"回答前先读我的知识库"这类私人上下文，与项目无关，公开仓库不能有。
+/AGENTS.md
+/CLAUDE.md
+/.clinerules
+/.windsurfrules
+/.cursor/rules/mine.mdc
+/.qoder/rules/mine.md
+/.github/copilot-instructions.md
