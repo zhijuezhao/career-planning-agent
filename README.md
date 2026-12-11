@@ -1,12 +1,14 @@
 # 大学生职业规划智能体
 
 > AI 驱动的职业规划平台，为大学生提供智能简历分析、岗位匹配、职业规划和成长计划服务。
+>
+> **公开仓库说明**：这里只放框架与代码。个人资料、求职材料、内部交接记录、数据库内容与任何真实数据都不在仓库里（见 `.gitignore` 末尾的发布规则）。
 
 [![Python](https://img.shields.io/badge/Python-3.12-blue)](https://python.org)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.141-green)](https://fastapi.tiangolo.com)
 [![Vue.js](https://img.shields.io/badge/Vue.js-3-42b883)](https://vuejs.org)
-[![Tests](https://img.shields.io/badge/Tests-1603_passed-brightgreen)]()
-[![Coverage](https://img.shields.io/badge/Coverage-78%25-brightgreen)]()
+[![Tests](https://img.shields.io/badge/Tests-2343_passed-brightgreen)]()
+[![Version](https://img.shields.io/badge/Version-0.2.0-blue)]()
 [![License](https://img.shields.io/badge/License-MIT-yellow)]()
 
 ---
@@ -156,7 +158,7 @@ npm run dev  # http://localhost:5174
 - **Swagger UI**: http://localhost/docs
 - **ReDoc**: http://localhost/redoc
 
-详见 [API 文档](docs/API.md)
+详见 [API 文档](docs/06-运行与部署/API.md)
 
 ---
 
@@ -182,7 +184,7 @@ python -m pytest tests/ --cov=app --cov-report=html
 
 ## 🏭 生产部署
 
-详见 [部署文档](docs/DEPLOYMENT.md)
+详见 [部署文档](docs/06-运行与部署/DEPLOYMENT.md)
 
 ```bash
 # 1. 配置生产环境变量
@@ -255,4 +257,4 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 ---
 
-**版本**: v1.0.0 | **更新日期**: 2026-09-09
+**版本**: v0.2.0 | **更新日期**: 2026-12-11

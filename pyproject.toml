@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "career-planning-agent"
-version = "0.1.0"
+version = "0.2.0"
 description = "AI-driven career planning agent for college students"
 authors = ["developer"]
 readme = "README.md"
