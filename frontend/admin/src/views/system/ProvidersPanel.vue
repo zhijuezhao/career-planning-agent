@@ -142,15 +142,11 @@ watch(() => props.reloadToken, fetchData)
 </script>
 
 <template>
-  <el-card class="data-card">
-    <el-alert
-      type="info"
-      :closable="false"
-      show-icon
-      title="填 OpenAI 兼容地址即可（DeepSeek / Qwen / LongCat / SiliconFlow…）"
-      description="密钥加密落库、接口只回掩码。保存后立即生效，不需要重启后端。"
-      class="hint"
-    />
+  <el-card class="data-card" shadow="never">
+    <div class="hint">
+      <span class="hint-dot" />
+      填 OpenAI 兼容地址即可（DeepSeek / Qwen / LongCat / SiliconFlow…）；密钥加密落库、接口只回掩码，保存即生效。
+    </div>
 
     <div class="toolbar">
       <el-button type="primary" @click="openCreate">新建供应商</el-button>
@@ -158,31 +154,33 @@ watch(() => props.reloadToken, fetchData)
     </div>
 
     <el-table v-loading="loading" :data="rows" stripe>
-      <el-table-column prop="id" label="ID" width="70" />
-      <el-table-column prop="name" label="名称" width="180" show-overflow-tooltip />
-      <el-table-column prop="base_url" label="Base URL" min-width="240" show-overflow-tooltip>
+      <el-table-column prop="id" label="ID" width="60" />
+      <el-table-column prop="name" label="名称" width="150" show-overflow-tooltip />
+      <el-table-column prop="base_url" label="Base URL" min-width="220" show-overflow-tooltip>
         <template #default="{ row }">{{ row.base_url || '-' }}</template>
       </el-table-column>
-      <el-table-column label="API Key" width="140">
+      <el-table-column label="API Key" width="124">
         <template #default="{ row }">
           <el-tag v-if="row.api_key_set" size="small" type="success">{{ row.api_key_masked }}</el-tag>
           <el-tag v-else size="small" type="danger">未配置</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="model_count" label="模型数" width="90" />
-      <el-table-column prop="sort_order" label="排序" width="80" />
-      <el-table-column label="启用" width="90">
+      <el-table-column prop="model_count" label="模型数" width="76" />
+      <el-table-column prop="sort_order" label="排序" width="64" />
+      <el-table-column label="启用" width="72">
         <template #default="{ row }">
           <el-switch v-model="row.enabled" size="small" @change="toggleEnabled(row)" />
         </template>
       </el-table-column>
-      <el-table-column label="更新时间" width="170">
+      <el-table-column label="更新时间" width="168">
         <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="130" fixed="right">
+      <el-table-column label="操作" width="104" fixed="right">
         <template #default="{ row }">
-          <el-button type="primary" size="small" link @click="openEdit(row)">编辑</el-button>
-          <el-button type="danger" size="small" link @click="handleDelete(row)">删除</el-button>
+          <div class="act-cell">
+            <el-button text type="primary" @click="openEdit(row)">编辑</el-button>
+            <el-button text type="danger" @click="handleDelete(row)">删除</el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>
@@ -225,23 +223,54 @@ watch(() => props.reloadToken, fetchData)
 
 <style scoped>
 .data-card {
-  border-radius: 12px;
-  border: 1px solid #e6e6e6;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--sh);
 }
 
 .hint {
-  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 9px 12px;
+  border: 1px solid #e6efff;
+  border-radius: 9px;
+  background: #f5f9ff;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #4a5c78;
+}
+
+.hint-dot {
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--acc);
 }
 
 .toolbar {
   display: flex;
-  gap: 12px;
-  margin-bottom: 16px;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.act-cell {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.act-cell :deep(.el-button) {
+  height: 22px;
+  padding: 0 4px;
+  margin-left: 0;
+  font-size: 12px;
 }
 
 .tip {
   margin-left: 10px;
   font-size: 12px;
-  color: #909399;
+  color: var(--ink-3);
 }
 </style>

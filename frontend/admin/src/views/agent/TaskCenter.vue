@@ -59,12 +59,20 @@ const typeText: Record<string, string> = {
   noop: '冒烟测试',
 }
 
+const loadError = ref('')
+
 async function loadTasks() {
   loading.value = true
+  loadError.value = ''
   try {
     const data = await listAgentTasks({ limit: 100 })
     tasks.value = data.items
     total.value = data.total
+  } catch (err) {
+    const status = (err as { response?: { status?: number } })?.response?.status
+    loadError.value = status ? `任务列表加载失败（接口 ${status}）` : '连不上后端，任务列表暂时读不到'
+    tasks.value = []
+    total.value = 0
   } finally {
     loading.value = false
   }
@@ -178,21 +186,38 @@ onMounted(async () => {
 
 <template>
   <div class="task-center">
-    <div class="page-head">
-      <div v-if="!props.embedded">
+    <div v-if="!props.embedded" class="page-head">
+      <div>
         <h2>运行记录</h2>
         <p class="sub">行业 Agent 的任务状态、步骤与汇报；点「工作流」看每一步卡在哪。</p>
       </div>
-      <div v-else />
       <div class="head-actions">
-        <el-button @click="collectDialog = true">新建采集任务</el-button>
-        <el-button type="primary" :loading="creating" @click="createNoop">新建 noop 任务</el-button>
+        <el-button plain @click="createNoop" :loading="creating">冒烟测试</el-button>
+        <el-button type="primary" @click="collectDialog = true">新建采集任务</el-button>
       </div>
+    </div>
+
+    <!-- 嵌在「自动化」页里时，操作条贴在表格上方右侧，不再孤零零挂在标题下面 -->
+    <div v-else class="toolbar">
+      <div class="toolbar-note">
+        <span>共 {{ total }} 条</span>
+        <span class="toolbar-sep">·</span>
+        <span>点「工作流」看每一步</span>
+      </div>
+      <div class="head-actions">
+        <el-button plain @click="createNoop" :loading="creating">冒烟测试</el-button>
+        <el-button type="primary" @click="collectDialog = true">新建采集任务</el-button>
+      </div>
+    </div>
+
+    <div v-if="loadError" class="load-error">
+      <span>{{ loadError }}</span>
+      <el-button text type="primary" @click="loadTasks">重试</el-button>
     </div>
 
     <el-table :data="tasks" v-loading="loading" stripe>
       <el-table-column prop="id" label="ID" width="64" />
-      <el-table-column prop="task_key" label="任务标识" min-width="200" show-overflow-tooltip>
+      <el-table-column prop="task_key" label="任务标识" min-width="168" show-overflow-tooltip>
         <template #default="{ row }"><span class="mono">{{ row.task_key }}</span></template>
       </el-table-column>
       <el-table-column label="类型" width="104">
@@ -211,7 +236,7 @@ onMounted(async () => {
       <el-table-column label="创建时间" width="170">
         <template #default="{ row }">{{ fmt(row.created_at) }}</template>
       </el-table-column>
-      <el-table-column label="汇报 / 失败原因" min-width="220" show-overflow-tooltip>
+      <el-table-column label="汇报 / 失败原因" min-width="260" show-overflow-tooltip>
         <template #default="{ row }">
           <span :class="{ 'row-error': !row.summary_json?.headline && row.error }">
             {{ row.summary_json?.headline || row.error || '—' }}
@@ -252,8 +277,7 @@ onMounted(async () => {
       </el-table-column>
     </el-table>
 
-    <div class="total">共 {{ total }} 条</div>
-
+    <div v-if="!props.embedded" class="total">共 {{ total }} 条</div>
     <el-dialog v-model="collectDialog" title="新建采集任务" width="420px">
       <el-form label-width="90px">
         <el-form-item label="采集源">
@@ -339,52 +363,88 @@ onMounted(async () => {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 .page-head h2 {
-  margin: 0 0 6px;
+  margin: 0 0 5px;
 }
 .head-actions {
   display: flex;
   gap: 8px;
 }
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -2px 0 10px;
+}
+.toolbar-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.toolbar-sep {
+  color: #d3dbe7;
+}
 .sub {
   margin: 0;
-  color: #909399;
-  font-size: 13px;
+  color: var(--ink-3);
+  font-size: 12.5px;
 }
 .total {
   margin-top: 12px;
-  color: #909399;
-  font-size: 13px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+.load-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 9px 12px;
+  border: 1px solid #f6d9d9;
+  border-radius: 9px;
+  background: #fff8f8;
+  font-size: 12.5px;
+  color: #9a4a4a;
 }
 h4 {
   margin: 20px 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
 }
 .step-key {
-  margin-left: 10px;
-  color: #909399;
+  margin-left: 8px;
+  color: var(--ink-3);
   font-size: 12px;
 }
 .step-stats {
   margin-top: 4px;
-  color: #606266;
+  color: var(--ink-2);
   font-size: 12px;
   word-break: break-all;
 }
 .step-error {
   margin-top: 4px;
-  color: #f56c6c;
+  color: var(--danger);
   font-size: 12px;
 }
 .summary {
+  margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
-  background: #f5f7fa;
-  padding: 12px;
-  border-radius: 6px;
-  color: #303133;
-  font-size: 12px;
+  background: #f8fafc;
+  border: 1px solid var(--line-2);
+  padding: 12px 14px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.7;
+  font-family: var(--font);
 }
 .staging-actions {
   display: flex;

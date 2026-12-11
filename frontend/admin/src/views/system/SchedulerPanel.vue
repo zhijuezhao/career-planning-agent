@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** 调度器状态（原系统配置页保留块） */
+/** 调度器状态（原系统配置页保留块）：进程内定时器心跳 + 已登记作业 */
 import { onMounted, ref, watch } from 'vue'
 import { getSchedulerStatus } from './api'
 
@@ -27,30 +27,36 @@ watch(() => props.reloadToken, fetchData)
 </script>
 
 <template>
-  <el-card class="data-card" v-loading="loading">
+  <el-card class="data-card" shadow="never" v-loading="loading">
     <template #header>
       <div class="card-header">
-        <span>调度器心跳</span>
-        <div>
-          <el-tag :type="status === 'running' ? 'success' : 'info'" size="small">{{ status }}</el-tag>
-          <el-button size="small" class="refresh" @click="fetchData">刷新</el-button>
+        <span class="card-title">调度器心跳</span>
+        <div class="header-right">
+          <el-tag :type="status === 'running' ? 'success' : 'info'" size="small" effect="light">
+            {{ status === 'running' ? '运行中' : status }}
+          </el-tag>
+          <el-button text @click="fetchData">刷新</el-button>
         </div>
       </div>
     </template>
-    <div v-if="jobs.length > 0">
-      <el-table :data="jobs" stripe size="small">
-        <el-table-column prop="name" label="任务名称" />
-        <el-table-column prop="next_run" label="下次运行" />
-      </el-table>
+
+    <el-table v-if="jobs.length > 0" :data="jobs" stripe size="small">
+      <el-table-column prop="name" label="任务名称" />
+      <el-table-column prop="next_run" label="下次运行" />
+    </el-table>
+
+    <div v-else class="empty-line">
+      <span class="dot" />
+      进程内定时器当前没有登记的作业，业务调度计划见上方列表
     </div>
-    <el-empty v-else description="进程内定时器当前没有登记的作业（业务调度计划见上方列表）" :image-size="48" />
   </el-card>
 </template>
 
 <style scoped>
 .data-card {
-  border-radius: 12px;
-  border: 1px solid #e6e6e6;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--sh);
 }
 
 .card-header {
@@ -59,7 +65,32 @@ watch(() => props.reloadToken, fetchData)
   justify-content: space-between;
 }
 
-.refresh {
-  margin-left: 10px;
+.card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.empty-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px 6px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--line);
+  box-shadow: 0 0 0 3px #f4f7fb;
 }
 </style>

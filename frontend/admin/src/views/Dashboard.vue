@@ -200,12 +200,21 @@ onMounted(loadAll)
 
 <template>
   <div class="dashboard">
-    <div class="dashboard-toolbar">
-      <el-button size="small" :loading="loading" @click="loadAll">刷新</el-button>
-      <el-switch v-model="autoRefresh" size="small" active-text="60s 自动刷新" />
-      <span v-if="loadedAt" class="toolbar-note">
-        更新于 {{ loadedAt }}<template v-if="importSummary"> · {{ importSummary }}</template>
-      </span>
+    <div class="page-head">
+      <div>
+        <h2>仪表盘</h2>
+        <p class="sub">关键盘子一眼看完：数据规模、行业分布、导入与匹配进度。</p>
+      </div>
+      <div class="head-actions">
+        <span v-if="loadedAt" class="toolbar-note">更新于 {{ loadedAt }}</span>
+        <el-switch v-model="autoRefresh" size="small" active-text="60s 自动刷新" />
+        <el-button :loading="loading" @click="loadAll">刷新</el-button>
+      </div>
+    </div>
+
+    <div v-if="importSummary" class="summary-strip">
+      <span class="summary-dot" />
+      本轮导入：{{ importSummary }}
     </div>
 
     <div class="dashboard-grid">
@@ -222,16 +231,28 @@ onMounted(loadAll)
 </template>
 
 <style scoped>
-.dashboard-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-bottom: 14px;
-}
-
 .toolbar-note {
   font-size: 12px;
-  color: #909399;
+  color: var(--ink-3);
+}
+
+.summary-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 6px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: #fff;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.summary-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--acc);
 }
 
 /* 24 栅格：每张卡的 span 来自 cards.ts 元数据 */

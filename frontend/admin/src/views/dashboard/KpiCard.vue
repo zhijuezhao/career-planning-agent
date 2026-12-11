@@ -1,69 +1,65 @@
 <script setup lang="ts">
-/** KPI 卡（P1-6）：一个数字 + 一个标签 + 一处配色点缀 */
+/**
+ * KPI 卡：标签在上、数字在下，左侧一枚统一色点（口径不靠颜色区分，
+ * 避免六张卡六种颜色像随机配色；颜色只留给「有语义」的图表）。
+ */
 defineProps<{
   label: string
   value: number
-  color: string
+  color?: string
 }>()
 </script>
 
 <template>
-  <div class="kpi-card" :class="`tone-${color}`">
+  <div class="kpi-card">
+    <div class="kpi-label">
+      <i class="kpi-dot" />
+      {{ label }}
+    </div>
     <div class="kpi-value">{{ value ?? 0 }}</div>
-    <div class="kpi-label">{{ label }}</div>
   </div>
 </template>
 
 <style scoped>
-/* 与 theme.css 的蓝图令牌一致：白卡 + 左侧 2px 强调条，不用彩色描边抢注意力 */
 .kpi-card {
   position: relative;
-  background: var(--paper, #fff);
-  border: 1px solid var(--line, #dce4f1);
-  border-radius: var(--r-lg, 14px);
-  padding: 16px 18px 14px 20px;
+  background: #fff;
+  border: 1px solid var(--line-2, #eef2f8);
+  border-radius: var(--r-lg, 12px);
+  padding: 13px 16px 14px;
   height: 100%;
   box-sizing: border-box;
-  overflow: hidden;
   box-shadow: var(--sh);
-  transition: box-shadow 0.2s ease, transform 0.2s ease;
-}
-
-.kpi-card::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 14px;
-  bottom: 14px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--acc, #2563eb);
+  transition: box-shadow 0.18s ease, border-color 0.18s ease;
 }
 
 .kpi-card:hover {
+  border-color: #dbe4f3;
   box-shadow: var(--sh-hover);
-  transform: translateY(-1px);
-}
-
-.kpi-value {
-  font-size: 26px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  color: var(--ink, #0b1220);
-  line-height: 1.2;
-  font-variant-numeric: tabular-nums;
 }
 
 .kpi-label {
-  margin-top: 6px;
-  font-size: 12.5px;
-  color: var(--ink-3, #8c99af);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #7d899e;
 }
 
-.kpi-card.tone-blue::before { background: #2563eb; }
-.kpi-card.tone-green::before { background: #12b76a; }
-.kpi-card.tone-orange::before { background: #f59e0b; }
-.kpi-card.tone-purple::before { background: #7c3aed; }
-.kpi-card.tone-cyan::before { background: #0ea5e9; }
-.kpi-card.tone-pink::before { background: #ec4899; }
+.kpi-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--acc, #2563eb);
+}
+
+.kpi-value {
+  margin-top: 7px;
+  font-size: 24px;
+  font-weight: 620;
+  letter-spacing: -0.02em;
+  color: var(--ink, #0f172a);
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
 </style>

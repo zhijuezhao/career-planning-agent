@@ -364,6 +364,13 @@ onBeforeUnmount(stopProgressPolling)
 
 <template>
   <div>
+    <div class="page-head">
+      <div>
+        <h2>数据导入</h2>
+        <p class="sub">上传 Excel/CSV 批次，看到每批的通过、失败与错误行；失败可重试。</p>
+      </div>
+    </div>
+
     <el-card class="data-card">
       <div class="toolbar">
         <el-upload

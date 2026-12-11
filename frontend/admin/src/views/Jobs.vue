@@ -132,6 +132,8 @@ const rules: FormRules = {
 const dialogTitle = computed(() => (editingId.value === null ? '新建岗位' : `编辑岗位 #${editingId.value}`))
 
 const sectionsOf = (row: JobItem): PortraitSection[] => jobPortraitSections(row)
+/** 只保留有内容的画像分区（表格里空分区不出按钮） */
+const filledSections = (row: JobItem): PortraitSection[] => sectionsOf(row).filter((s) => !s.empty)
 
 const fetchCompanies = async () => {
   try {
@@ -357,22 +359,22 @@ onMounted(async () => {
         >
           <el-option v-for="c in cityOptions" :key="c" :label="c" :value="c" />
         </el-select>
-        <el-button type="primary" @click="handleSearch">搜索</el-button>
-        <el-button type="success" @click="handleCreate">新建</el-button>
+        <el-button @click="handleSearch">搜索</el-button>
+        <el-button type="primary" @click="handleCreate">新建</el-button>
       </div>
 
       <el-table v-loading="loading" :data="tableData" stripe>
-        <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column prop="title" label="岗位名称" min-width="160" show-overflow-tooltip />
-        <el-table-column label="公司" width="170" show-overflow-tooltip>
+        <el-table-column prop="id" label="ID" width="56" />
+        <el-table-column prop="title" label="岗位名称" min-width="150" show-overflow-tooltip />
+        <el-table-column label="公司" min-width="150" show-overflow-tooltip>
           <template #default="{ row }">
             <div class="company-cell">
-              <span>{{ row.company_name || '-' }}</span>
+              <span class="ellipsis">{{ row.company_name || '-' }}</span>
               <el-button
                 v-if="row.company_count > 1"
                 type="primary"
                 size="small"
-                link
+                text
                 @click="openCompanies(row)"
               >
                 等 {{ row.company_count }} 家
@@ -380,42 +382,63 @@ onMounted(async () => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="level" label="级别" width="80" />
-        <el-table-column prop="industry" label="所属行业" width="120" show-overflow-tooltip />
+        <el-table-column prop="level" label="级别" width="64" />
+        <el-table-column prop="industry" label="所属行业" width="100" show-overflow-tooltip />
         <el-table-column prop="education_requirement" label="学历要求" width="100" show-overflow-tooltip />
-        <el-table-column prop="salary_range" label="薪资范围" width="120" show-overflow-tooltip />
-        <el-table-column prop="experience_requirement" label="经验要求" width="120" show-overflow-tooltip />
+        <el-table-column prop="salary_range" label="薪资范围" width="112" show-overflow-tooltip />
+        <el-table-column prop="experience_requirement" label="经验要求" width="96" show-overflow-tooltip />
 
-        <el-table-column label="岗位画像" min-width="210">
+        <el-table-column label="岗位画像" min-width="150">
           <template #default="{ row }">
             <div class="portrait-cell">
-              <el-button
-                v-for="section in sectionsOf(row)"
-                :key="section.key"
-                size="small"
-                link
-                type="primary"
-                :disabled="section.empty"
-                @click="openPortrait(row, section)"
-              >
-                {{ section.label }}
-              </el-button>
+              <template v-if="filledSections(row).length">
+                <el-button
+                  v-for="section in filledSections(row).slice(0, 2)"
+                  :key="section.key"
+                  size="small"
+                  text
+                  type="primary"
+                  @click="openPortrait(row, section)"
+                >
+                  {{ section.label }}
+                </el-button>
+                <el-popover
+                  v-if="filledSections(row).length > 2"
+                  placement="bottom-start"
+                  trigger="click"
+                  :width="150"
+                >
+                  <template #reference>
+                    <el-button size="small" text type="info">
+                      +{{ filledSections(row).length - 2 }}
+                    </el-button>
+                  </template>
+                  <div class="portrait-more">
+                    <el-button
+                      v-for="section in filledSections(row).slice(2)"
+                      :key="section.key"
+                      size="small"
+                      text
+                      type="primary"
+                      @click="openPortrait(row, section)"
+                    >
+                      {{ section.label }}
+                    </el-button>
+                  </div>
+                </el-popover>
+              </template>
+              <span v-else class="portrait-empty">—</span>
             </div>
           </template>
         </el-table-column>
 
-        <el-table-column label="导入时间" width="150">
-          <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
-        </el-table-column>
-        <el-table-column label="最近更新" width="150">
-          <template #default="{ row }">{{ formatDateTime(row.updated_at) }}</template>
-        </el-table-column>
-
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column label="操作" width="182" fixed="right">
           <template #default="{ row }">
-            <el-button type="primary" size="small" link @click="handleEdit(row)">编辑</el-button>
-            <el-button type="warning" size="small" link @click="handleReEmbed(row)">重算向量</el-button>
-            <el-button type="danger" size="small" link @click="handleDelete(row)">删除</el-button>
+            <div class="act-cell">
+              <el-button type="primary" size="small" text @click="handleEdit(row)">编辑</el-button>
+              <el-button type="warning" size="small" text @click="handleReEmbed(row)">重算</el-button>
+              <el-button type="danger" size="small" text @click="handleDelete(row)">删除</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -539,14 +562,57 @@ onMounted(async () => {
 
 .portrait-cell {
   display: flex;
-  flex-wrap: wrap;
-  gap: 2px 8px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0 2px;
+  overflow: hidden;
+}
+.portrait-cell :deep(.el-button) {
+  height: 22px;
+  padding: 0 4px;
+  font-size: 12px;
+  margin-left: 0;
+}
+.portrait-empty {
+  color: var(--ink-3);
+}
+
+.portrait-more {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: flex-start;
+}
+
+.act-cell {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.act-cell :deep(.el-button) {
+  height: 22px;
+  padding: 0 4px;
+  margin-left: 0;
+  font-size: 12px;
+}
+
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .company-cell {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+.company-cell :deep(.el-button) {
+  height: 20px;
+  padding: 0 4px;
+  font-size: 11.5px;
+  flex: 0 0 auto;
 }
 
 .primary-tag {

@@ -178,6 +178,13 @@ onMounted(fetchSessions)
 
 <template>
   <div>
+    <div class="page-head">
+      <div>
+        <h2>对话记录</h2>
+        <p class="sub">学生与 Agent 的会话明细，排查回答质量问题用。</p>
+      </div>
+    </div>
+
     <el-card class="data-card">
       <div class="toolbar">
         <el-date-picker

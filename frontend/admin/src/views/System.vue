@@ -32,6 +32,13 @@ const onTabChange = () => {
 
 <template>
   <div>
+    <div class="page-head">
+      <div>
+        <h2>系统配置</h2>
+        <p class="sub">模型供应商、模型清单、功能路由与连通性测试；保存即生效，无需重启。</p>
+      </div>
+    </div>
+
     <el-tabs v-model="activeTab" class="system-tabs" @tab-change="onTabChange">
       <el-tab-pane label="供应商" name="providers">
         <ProvidersPanel :reload-token="reloadToken" />
@@ -52,5 +59,6 @@ const onTabChange = () => {
 <style scoped>
 .system-tabs {
   padding: 0 4px;
+  margin-top: -6px;
 }
 </style>

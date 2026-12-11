@@ -1,18 +1,25 @@
 <template>
   <div>
-    <el-card>
+    <div class="page-head">
+      <div>
+        <h2>原始数据</h2>
+        <p class="sub">采集与导入落地的原始岗位行，管线加工前都在这里；可批量清理明显噪声。</p>
+      </div>
+    </div>
+
+    <el-card class="data-card" shadow="never">
       <div class="toolbar">
         <el-input v-model="query.industry" placeholder="行业" style="width: 150px" clearable />
         <el-input v-model="query.city" placeholder="城市" style="width: 150px" clearable />
         <el-button type="primary" @click="handleSearch">搜索</el-button>
-        <el-button type="danger" :disabled="selectedIds.length === 0" @click="handleBatchDelete">批量删除</el-button>
+        <el-button type="danger" plain :disabled="selectedIds.length === 0" @click="handleBatchDelete">批量删除</el-button>
       </div>
       <el-table v-loading="loading" :data="tableData" stripe @selection-change="handleSelectionChange">
-        <el-table-column type="selection" width="50" />
-        <el-table-column prop="id" label="ID" width="80" />
-        <el-table-column prop="title" label="岗位名称" />
-        <el-table-column prop="company" label="公司" />
-        <el-table-column prop="city" label="城市" />
+        <el-table-column type="selection" width="46" />
+        <el-table-column prop="id" label="ID" width="70" />
+        <el-table-column prop="title" label="岗位名称" min-width="240" show-overflow-tooltip />
+        <el-table-column prop="company" label="公司" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="city" label="城市" width="100" />
         <el-table-column prop="industry" label="行业" />
       </el-table>
       <div class="pagination">
