@@ -92,6 +92,13 @@ onMounted(fetchData)
 
 <template>
   <div>
+    <div class="page-head">
+      <div>
+        <h2>报告管理</h2>
+        <p class="sub">生成的职业规划报告清单：按用户、按状态筛选，可预览与下载。</p>
+      </div>
+    </div>
+
     <el-card class="data-card">
       <div class="toolbar">
         <el-input

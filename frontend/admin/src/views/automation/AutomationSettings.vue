@@ -31,6 +31,7 @@ async function loadSources() {
   }
 }
 const loading = ref(false)
+const loadError = ref('')
 const dialog = ref(false)
 const creating = ref(false)
 const editingId = ref<number | null>(null)
@@ -45,8 +46,13 @@ const form = ref({
 
 async function load() {
   loading.value = true
+  loadError.value = ''
   try {
     rows.value = (await listAutomationSchedules()).items
+  } catch (err) {
+    const status = (err as { response?: { status?: number } })?.response?.status
+    loadError.value = status ? `调度计划加载失败（接口 ${status}）` : '连不上后端，调度计划暂时读不到'
+    rows.value = []
   } finally {
     loading.value = false
   }
@@ -131,40 +137,56 @@ onMounted(() => {
 
 <template>
   <div class="automation">
-    <div class="head">
-      <div v-if="!props.embedded">
+    <div v-if="!props.embedded" class="page-head">
+      <div>
         <h2>调度计划</h2>
         <p class="sub">按行业配置采集任务；Agent 自己执行采集 → staging → 管线 → 聚合≥10 → 画像。</p>
       </div>
-      <div v-else />
-      <el-button type="primary" @click="openCreate">新增调度</el-button>
     </div>
 
-    <el-table :data="rows" v-loading="loading" stripe>
-      <el-table-column prop="id" label="ID" width="60" />
-      <el-table-column prop="source_name" label="名称" min-width="150" show-overflow-tooltip />
-      <el-table-column label="采集源" width="120">
-        <template #default="{ row }">{{ sourceText[row.source_type] || row.source_type }}</template>
-      </el-table-column>
-      <el-table-column prop="industry" label="行业" width="110" />
-      <el-table-column prop="keywords" label="关键词" min-width="180" show-overflow-tooltip />
-      <el-table-column prop="interval_days" label="间隔(天)" width="86" />
-      <el-table-column label="启用" width="72">
-        <template #default="{ row }">
-          <el-switch :model-value="row.is_active" @change="toggle(row)" />
-        </template>
-      </el-table-column>
-      <el-table-column label="最近执行" width="160">
-        <template #default="{ row }">{{ row.last_run_at ? new Date(row.last_run_at).toLocaleString() : '—' }}</template>
-      </el-table-column>
-      <el-table-column label="操作" width="170" fixed="right">
-        <template #default="{ row }">
-          <el-button link type="primary" @click="run(row)">立即跑</el-button>
-          <el-button link @click="openEdit(row)">编辑</el-button>
-          <el-button link type="danger" @click="archive(row)">停用</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
+    <el-card class="panel" shadow="never">
+      <div class="panel-head">
+        <div class="panel-title">
+          调度计划
+          <span class="count">{{ rows.length }}</span>
+          <span class="panel-hint">到点自动建任务并执行</span>
+        </div>
+        <el-button type="primary" @click="openCreate">新增调度</el-button>
+      </div>
+
+      <div v-if="loadError" class="load-error">
+        <span>{{ loadError }}</span>
+        <el-button text type="primary" @click="load">重试</el-button>
+      </div>
+
+      <el-table :data="rows" v-loading="loading" stripe>
+        <el-table-column prop="id" label="ID" width="56" />
+        <el-table-column prop="source_name" label="名称" min-width="150" show-overflow-tooltip />
+        <el-table-column label="采集源" width="112">
+          <template #default="{ row }">{{ sourceText[row.source_type] || row.source_type }}</template>
+        </el-table-column>
+        <el-table-column prop="industry" label="行业" width="104" />
+        <el-table-column prop="keywords" label="关键词" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="interval_days" label="间隔(天)" width="84" />
+        <el-table-column label="启用" width="68">
+          <template #default="{ row }">
+            <el-switch :model-value="row.is_active" @change="toggle(row)" />
+          </template>
+        </el-table-column>
+        <el-table-column label="最近执行" width="156">
+          <template #default="{ row }">{{ row.last_run_at ? new Date(row.last_run_at).toLocaleString() : '—' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="168" fixed="right">
+          <template #default="{ row }">
+            <div class="act-cell">
+              <el-button text type="primary" @click="run(row)">立即跑</el-button>
+              <el-button text @click="openEdit(row)">编辑</el-button>
+              <el-button text type="danger" @click="archive(row)">停用</el-button>
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
 
     <el-dialog v-model="dialog" :title="editingId ? '编辑自动化调度' : '新增自动化调度'" width="520px">
       <el-form label-width="100px">
@@ -195,18 +217,78 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.head {
+.panel {
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--sh);
+}
+.panel :deep(.el-card__body) {
+  padding: 14px 16px 16px;
+}
+
+.panel-head {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 16px;
+  margin-bottom: 10px;
 }
-.head h2 {
-  margin: 0 0 6px;
+
+.panel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
 }
+
+.count {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--acc-soft);
+  color: var(--acc);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.act-cell {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.act-cell :deep(.el-button) {
+  height: 22px;
+  padding: 0 4px;
+  margin-left: 0;
+  font-size: 12px;
+}
+
 .sub {
   margin: 0;
-  color: #909399;
+  color: var(--ink-3);
   font-size: 13px;
+}
+
+.load-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 9px 12px;
+  border: 1px solid #f6d9d9;
+  border-radius: 9px;
+  background: #fff8f8;
+  font-size: 12.5px;
+  color: #9a4a4a;
 }
 </style>

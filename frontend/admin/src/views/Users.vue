@@ -176,6 +176,13 @@ onMounted(fetchData)
 
 <template>
   <div>
+    <div class="page-head">
+      <div>
+        <h2>用户管理</h2>
+        <p class="sub">学生账号列表：注册时间、简历、报告与会话量，可停用或改角色。</p>
+      </div>
+    </div>
+
     <el-card>
       <div class="toolbar">
         <el-input
@@ -218,10 +225,12 @@ onMounted(fetchData)
             />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column label="操作" width="120" fixed="right">
           <template #default="{ row }">
-            <el-button type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-            <el-button type="danger" size="small" @click="handleDelete(row)">删除</el-button>
+            <div class="act-cell">
+              <el-button text type="primary" @click="openEdit(row)">编辑</el-button>
+              <el-button text type="danger" @click="handleDelete(row)">删除</el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>

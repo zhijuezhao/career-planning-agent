@@ -223,6 +223,13 @@ onMounted(fetchData)
 
 <template>
   <div>
+    <div class="page-head">
+      <div>
+        <h2>快照管理</h2>
+        <p class="sub">每次简历解析生成的画像快照；点开可看结构化字段与匹配结果。</p>
+      </div>
+    </div>
+
     <el-card class="data-card">
       <div class="toolbar">
         <el-input

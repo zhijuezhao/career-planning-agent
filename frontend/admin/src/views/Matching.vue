@@ -257,6 +257,13 @@ const openRecordDetail = async (row: MatchRecord) => {
 
 <template>
   <div>
+    <div class="page-head">
+      <div>
+        <h2>匹配管理</h2>
+        <p class="sub">学生画像快照与岗位的匹配过程视图：谁被匹配、命中多少、为何没命中。</p>
+      </div>
+    </div>
+
     <el-card class="data-card">
       <el-tabs v-model="activeTab" @tab-change="handleTabChange">
         <el-tab-pane label="画像快照" name="snapshots">

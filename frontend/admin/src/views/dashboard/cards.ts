@@ -88,13 +88,13 @@ export interface SnapshotStatsData {
 // ── 主题常量（与 admin 现有配色一致）────────────────────────────────────────
 
 export const CHART_COLORS = {
-  primary: '#667eea',
-  success: '#22c55e',
-  warning: '#e6a23c',
-  danger: '#f56c6c',
-  muted: '#c0c4cc',
-  axis: '#909399',
-  split: '#f0f2f5',
+  primary: '#3b82f6',
+  success: '#12b76a',
+  warning: '#f5a524',
+  danger: '#ef4444',
+  muted: '#cbd5e1',
+  axis: '#8a96aa',
+  split: '#eef2f8',
 }
 
 const axisLabel = { color: CHART_COLORS.axis, fontSize: 11 }
@@ -184,33 +184,40 @@ export function importStatusOption(data: ImportOverviewData): EChartsCoreOption 
 }
 
 export function snapshotProgressOption(data: SnapshotStatsData): EChartsCoreOption {
+  // 单行堆叠条形在 280px 高度里只剩一根横条、几乎读不出比例，
+  // 改成环形 + 中心百分比：一眼看到「匹配到几成」，图例给出两个绝对数。
+  const total = data.matched_snapshots + data.pending_snapshots
+  const pct = total > 0 ? Math.round((data.matched_snapshots / total) * 100) : 0
+
   return {
-    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-    legend: { bottom: 0, textStyle: axisLabel },
-    grid: { left: 60, right: 24, top: 16, bottom: 30 },
-    xAxis: {
-      type: 'value',
-      minInterval: 1,
-      axisLabel,
-      splitLine: { lineStyle: { color: CHART_COLORS.split } },
+    tooltip: { trigger: 'item' },
+    title: {
+      text: `${pct}%`,
+      subtext: '已匹配',
+      left: 'center',
+      top: '32%',
+      textStyle: { fontSize: 22, fontWeight: 600, color: '#0f172a' },
+      subtextStyle: { fontSize: 11, color: CHART_COLORS.axis },
     },
-    yAxis: { type: 'category', data: ['快照'], axisLabel },
+    legend: { bottom: 0, textStyle: axisLabel },
     series: [
       {
-        name: '已匹配',
-        type: 'bar',
-        stack: 'total',
-        barWidth: 22,
-        data: [data.matched_snapshots],
-        itemStyle: { color: CHART_COLORS.success },
-      },
-      {
-        name: '待匹配',
-        type: 'bar',
-        stack: 'total',
-        barWidth: 22,
-        data: [data.pending_snapshots],
-        itemStyle: { color: CHART_COLORS.muted },
+        type: 'pie',
+        radius: ['54%', '72%'],
+        center: ['50%', '42%'],
+        label: { show: false },
+        data: [
+          {
+            name: '已匹配',
+            value: data.matched_snapshots,
+            itemStyle: { color: CHART_COLORS.success },
+          },
+          {
+            name: '待匹配',
+            value: data.pending_snapshots,
+            itemStyle: { color: CHART_COLORS.muted },
+          },
+        ],
       },
     ],
   }

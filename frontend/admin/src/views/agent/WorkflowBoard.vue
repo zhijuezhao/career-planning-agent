@@ -40,6 +40,40 @@ const TASK_STATUS_TAG: Record<string, string> = {
   cancelled: 'info',
 }
 
+const TASK_STATUS_TEXT: Record<string, string> = {
+  pending: '排队中',
+  running: '进行中',
+  awaiting_review: '待审批',
+  completed: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+}
+
+/**
+ * 汇报文本 → 结构化：首行当结论，`- 键: 值` 行拆成键值对，
+ * 其余原样保留。后端只保证"人读得懂的纯文本"，格式化放在展示层做。
+ */
+const summaryParts = computed(() => {
+  const lines = (board.value?.task.summary_text || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const headline = lines[0] || ''
+  const rows: Array<{ label: string; value: string }> = []
+  const rest: string[] = []
+  for (const line of lines.slice(1)) {
+    if (line.startsWith('- ')) {
+      const body = line.slice(2)
+      const at = body.indexOf(':')
+      if (at > 0) rows.push({ label: body.slice(0, at).trim(), value: body.slice(at + 1).trim() })
+      else rows.push({ label: '', value: body.trim() })
+    } else {
+      rest.push(line)
+    }
+  }
+  return { headline, rows, rest }
+})
+
 const nodes = computed(() => board.value?.nodes ?? [])
 const selected = computed<BoardNode | null>(
   () => nodes.value.find((node) => node.key === selectedKey.value) ?? null,
@@ -119,7 +153,9 @@ onBeforeUnmount(stopPolling)
         </p>
       </div>
       <div class="head-actions" v-if="board">
-        <el-tag :type="TASK_STATUS_TAG[board.task.status] || 'info'">{{ board.task.status }}</el-tag>
+        <el-tag :type="TASK_STATUS_TAG[board.task.status] || 'info'">
+          {{ TASK_STATUS_TEXT[board.task.status] || board.task.status }}
+        </el-tag>
         <el-button
           v-if="board.task.status === 'pending'"
           type="success"
@@ -142,13 +178,25 @@ onBeforeUnmount(stopPolling)
       </div>
     </div>
 
+    <!-- 只在"真的失败"时报警：任务被重试成功后，库里可能还留着上一轮的 error 文本，
+         不能让它把一次成功的运行显示成失败。 -->
     <el-alert
-      v-if="board?.task.error"
+      v-if="board?.task.error && board.task.status === 'failed'"
       class="task-error"
       type="error"
       :closable="false"
       show-icon
       :title="board.failed_node ? `在「${board.failed_node}」这一步失败` : '任务失败'"
+      :description="board.task.error"
+    />
+
+    <el-alert
+      v-else-if="board?.task.error && board.task.status === 'cancelled'"
+      class="task-error"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="任务已取消，没写完的数据不会入库"
       :description="board.task.error"
     />
 
@@ -219,7 +267,14 @@ onBeforeUnmount(stopPolling)
           <span class="node-status">完成后自动生成</span>
         </div>
       </template>
-      <pre class="summary-text">{{ board.task.summary_text }}</pre>
+      <p v-if="summaryParts.headline" class="summary-headline">{{ summaryParts.headline }}</p>
+      <div v-if="summaryParts.rows.length" class="summary-grid">
+        <div v-for="row in summaryParts.rows" :key="row.label + row.value" class="summary-row">
+          <span v-if="row.label" class="summary-label">{{ row.label }}</span>
+          <span class="summary-value">{{ row.value }}</span>
+        </div>
+      </div>
+      <p v-for="line in summaryParts.rest" :key="line" class="summary-rest">{{ line }}</p>
     </el-card>
 
     <div class="legend">
@@ -291,23 +346,25 @@ onBeforeUnmount(stopPolling)
   gap: 6px;
 }
 .node {
-  width: 260px;
-  min-height: 150px;
-  padding: 12px 14px;
-  border: 1px solid #e4e7ed;
-  border-left: 4px solid #c0c4cc;
+  display: flex;
+  flex-direction: column;
+  width: 268px;
+  min-height: 132px;
+  padding: 12px 14px 10px;
+  border: 1px solid var(--line-2);
+  border-left: 3px solid var(--line);
   border-radius: 10px;
   background: #fff;
   cursor: pointer;
   transition: box-shadow 0.15s ease, border-color 0.15s ease;
 }
 .node:hover {
-  border-color: #c6e2ff;
-  box-shadow: 0 2px 10px rgba(64, 158, 255, 0.08);
+  border-color: #d6e4fb;
+  box-shadow: 0 6px 18px -14px rgba(15, 23, 42, 0.4);
 }
 .node.active {
-  border-color: #409eff;
-  box-shadow: 0 0 0 1px #409eff inset;
+  border-color: #bcd3fb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
 }
 .node.is-running {
   border-left-color: #e6a23c;
@@ -342,33 +399,44 @@ onBeforeUnmount(stopPolling)
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: #ecf5ff;
-  color: #409eff;
-  font-size: 12px;
+  width: 19px;
+  height: 19px;
+  border-radius: 6px;
+  background: var(--acc-soft);
+  color: var(--acc);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .node-title {
   flex: 1;
   font-weight: 600;
-  font-size: 14px;
+  font-size: 13.5px;
+  letter-spacing: -0.01em;
+  color: var(--ink);
 }
 .node-detail {
   margin: 8px 0 6px;
   font-size: 12px;
-  color: #606266;
-  line-height: 1.5;
+  color: #6d7a90;
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .node-foot {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  font-size: 11px;
-  color: #909399;
+  margin-top: auto;
+  padding-top: 8px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .node-msg {
-  color: #606266;
+  color: #6d7a90;
 }
 .node-error {
   margin-top: 6px;
@@ -426,13 +494,37 @@ onBeforeUnmount(stopPolling)
 .summary-card {
   margin-top: 12px;
 }
-.summary-text {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-family: var(--font);
-  font-size: 13px;
+.summary-headline {
+  margin: 0 0 10px;
+  font-size: 13.5px;
+  font-weight: 600;
   line-height: 1.7;
+  color: var(--ink);
+}
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px 18px;
+}
+.summary-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+.summary-label {
+  flex: 0 0 auto;
+  min-width: 58px;
+  color: var(--ink-3);
+}
+.summary-value {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.summary-rest {
+  margin: 6px 0 0;
+  font-size: 12.5px;
   color: var(--ink-2);
 }
 .legend {

@@ -228,6 +228,13 @@ onMounted(async () => {
 
 <template>
   <div>
+    <div class="page-head">
+      <div>
+        <h2>公司导航</h2>
+        <p class="sub">按公司聚合岗位：规模、行业、在招岗位与来源链接。</p>
+      </div>
+    </div>
+
     <el-card class="data-card">
       <el-alert
         type="info"
