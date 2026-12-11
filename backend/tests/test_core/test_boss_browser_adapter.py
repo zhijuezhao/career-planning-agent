@@ -24,9 +24,10 @@ from app.core.job_agent.collect.adapters.boss_browser import (
     build_row,
 )
 from app.core.job_agent.collect.adapters.registry import get_source
-from app.core.job_agent.collect.browser import DailyQuota
+from app.core.job_agent.collect.browser import DailyQuota, acquire_browser, browser_owner, release_browser
 from app.core.job_agent.collect.browser.driver import CdpDriver
 from app.core.job_agent.collect.types import CollectTarget, RawJobRow, SourceBlocked, SourceUnavailable
+from app.core.job_agent.tasks.cancel_flags import TaskCancelled, clear_cancel, request_cancel
 
 LIST_ITEM = {
     "title": "前端开发工程师",
@@ -859,3 +860,85 @@ def test_build_row_never_puts_hr_text_into_description() -> None:
     assert row is not None
     blob = json.dumps(row.raw_payload, ensure_ascii=False) + (row.description or "") + (row.requirements or "")
     assert "张三" not in blob and "招聘经理" not in blob
+
+
+# ── S5.1：取消要真的停、浏览器要单飞 ─────────────────────────────────────────
+#
+# 每个用例都能证伪一种真实故障（S5 真机都发生过）：
+# - 点了取消，采集线程照旧跑完并写库；
+# - 点了取消，下一个步骤还能开出来；
+# - 两个任务同时抢同一个浏览器，互相把页面导航走，后一个失败。
+
+
+class CancelAfterEvaluate(FakeFacade):
+    """在第 N 次 evaluate 时把任务标记成"已取消"，模拟用户中途点取消。"""
+
+    def __init__(self, after: int, task_id: int, **kwargs: Any):
+        super().__init__(**kwargs)
+        self._after = after
+        self._count = 0
+        self._task_id = task_id
+
+    def _evaluate(self, target: str, expression: str) -> Any:
+        self._count += 1
+        if self._count == self._after:
+            request_cancel(self._task_id)
+        return super()._evaluate(target, expression)
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_start_never_opens_the_browser() -> None:
+    task_id = 9101
+    request_cancel(task_id)
+    facade = FakeFacade(results=_ok_sequence([LIST_ITEM], second_page=False))
+    chrome = FakeChrome()
+    try:
+        with pytest.raises(TaskCancelled):
+            await _adapter(facade, chrome=chrome).fetch(_target(task_id=task_id))
+    finally:
+        clear_cancel(task_id)
+    assert chrome.opens == 0, "已取消的任务不得再拉起浏览器"
+    assert facade.actions == [], "已取消的任务不得再碰浏览器门面"
+
+
+@pytest.mark.asyncio
+async def test_cancel_midway_stops_before_the_next_detail_page() -> None:
+    task_id = 9102
+    items = [LIST_ITEM, {**LIST_ITEM, "url": "/job_detail/abc124.html"}]
+    # 序列：风险检测 → 列表 → 详情1(风险、详情) → 详情2(风险、详情)
+    facade = CancelAfterEvaluate(
+        4,  # 第 4 次 evaluate 落在"详情页 2 的风险检测"之前
+        task_id,
+        results=_ok_sequence(items, second_page=False),
+    )
+    try:
+        with pytest.raises(TaskCancelled):
+            await _adapter(facade).fetch(_target(task_id=task_id, max_items=10, max_pages=1))
+    finally:
+        clear_cancel(task_id)
+
+    navigations = [url for kind, url in ((a[0], a[1]) for a in facade.actions) if kind == "navigate"]
+    detail_hits = [url for url in navigations if isinstance(url, tuple) and "abc124" in url[1]]
+    assert not detail_hits, "取消之后不得再打开下一条详情页"
+
+
+@pytest.mark.asyncio
+async def test_second_task_is_rejected_while_another_holds_the_browser() -> None:
+    holder, other = 9201, 9202
+    acquire_browser(holder)
+    facade = FakeFacade(results=_ok_sequence([LIST_ITEM], second_page=False))
+    chrome = FakeChrome()
+    try:
+        with pytest.raises(SourceUnavailable, match="已有采集任务正在使用浏览器"):
+            await _adapter(facade, chrome=chrome).fetch(_target(task_id=other))
+    finally:
+        release_browser(holder)
+
+    assert chrome.opens == 0, "抢不到浏览器时不得启动第二个 Chrome"
+    assert browser_owner() is None, "占用释放后必须回到空闲"
+
+    # 释放之后同一个任务能正常进场（说明拒绝不是永久性的）
+    rows = await _adapter(FakeFacade(results=_ok_sequence([LIST_ITEM], second_page=False))).fetch(
+        _target(task_id=other, max_pages=1)
+    )
+    assert len(rows) == 1

@@ -9,6 +9,7 @@ from loguru import logger
 from sqlalchemy import select
 
 from app.config import get_settings
+from app.core.job_agent.tasks.cancel_flags import TaskCancelled, clear_cancel, is_cancelled
 from app.core.job_agent.tasks.context import TaskContext
 from app.core.job_agent.tasks.registry import get_workflow
 from app.core.job_agent.tasks.summary import SummaryService, log_summary
@@ -45,6 +46,7 @@ class TaskRunner:
                 return
 
             ctx = TaskContext(task=task, session=session)
+            cancelled = False
             try:
                 task.status = "running"
                 task.started_at = _now()
@@ -59,6 +61,12 @@ class TaskRunner:
                     timeout=max(1, settings.agent_task_max_runtime_s),
                 )
                 task.status = "awaiting_review" if ctx.needs_review else "completed"
+            except TaskCancelled as exc:
+                # 用户取消：不是故障，状态必须停在 cancelled，不能被后面的收尾覆盖成完成。
+                cancelled = True
+                task.status = "cancelled"
+                task.error = None
+                logger.info("TaskRunner cancelled | task_id={} | {}", task_id, exc)
             except asyncio.TimeoutError:
                 task.status = "failed"
                 task.error = f"TimeoutError: 任务超过 {settings.agent_task_max_runtime_s}s"
@@ -69,6 +77,11 @@ class TaskRunner:
                 logger.exception("TaskRunner failed | task_id={}", task_id)
             finally:
                 try:
+                    # 取消可能发生在最后一个检查点之后：以标记为准兜一次底。
+                    if is_cancelled(task_id):
+                        cancelled = True
+                    if cancelled:
+                        task.status = "cancelled"
                     task.stats = dict(ctx.stats)
                     task.summary_json = await SummaryService.build(task, ctx)
                     task.summary_text = SummaryService.render_text(task.summary_json)
@@ -77,6 +90,7 @@ class TaskRunner:
                     await session.commit()
                     log_summary(task, task.summary_json)
                 finally:
+                    clear_cancel(task_id)
                     await release_task_lock(lock, task.task_key)
 
     async def rerun(self, task_id: int) -> None:

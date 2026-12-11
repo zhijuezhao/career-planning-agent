@@ -87,7 +87,18 @@ class SummaryService:
         status_text = STATUS_TEXT.get(task.status, task.status)
 
         conclusion = _collect_headline(task.task_type, metrics)
-        if conclusion:
+        if task.status == "cancelled":
+            # 取消不是"完成"：不能复用完成时的结论话术（那些数字往往还没落库）。
+            done: list[str] = []
+            collected_now = _int(metrics.get("collected"))
+            if collected_now:
+                done.append(f"已采到 {collected_now} 条")
+            steps_done = _int(metrics.get("step_count"))
+            if steps_done:
+                done.append(f"进行到第 {steps_done} 步")
+            tail = f"（{'，'.join(done)}）" if done else ""
+            headline = f"任务已取消{tail}，没写完的数据不会入库"
+        elif conclusion:
             headline = f"{conclusion}（{status_text}）"
         else:
             headline = f"{task.task_type} 任务{status_text}"

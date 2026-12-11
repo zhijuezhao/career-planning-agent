@@ -13,6 +13,7 @@ from app.core.job_agent.collect import adapters  # noqa: F401 - 触发注册
 from app.core.job_agent.collect.adapters.registry import get_source
 from app.core.job_agent.collect.gates import screen
 from app.core.job_agent.collect.types import CollectTarget, RawJobRow
+from app.core.job_agent.tasks.cancel_flags import ensure_running
 from app.core.job_agent.tasks.context import TaskContext
 from app.core.job_agent.tasks.registry import register_task
 from app.domain.models.collect import CollectStaging, JobFamily
@@ -86,7 +87,10 @@ class JobCollectWorkflow:
         collected = staged = rejected = 0
         async with self.ctx.step("fetch_and_stage", "抓取与暂存"):
             for target in targets:
+                ensure_running(self.ctx.task.id, "采集目标开始前")
                 rows = await adapter.fetch(target)
+                # 采集线程可能刚被取消：这时返回的行一律不许落库（S5 验收里取消后仍写了 15 条）。
+                ensure_running(self.ctx.task.id, "采集结果写入前")
                 collected += len(rows)
                 for row in rows:
                     ok, code, reason = screen(row)

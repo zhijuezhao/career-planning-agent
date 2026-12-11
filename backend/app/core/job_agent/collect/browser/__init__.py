@@ -50,6 +50,54 @@ _QUOTA_LOCKS: dict[str, threading.Lock] = {}
 CLOSE_WAIT_S = 5.0
 _LOCK_NAMES = ("SingletonLock", "SingletonCookie", "SingletonSocket")
 
+# ---------------------------------------------------------------------------
+# 浏览器单飞（S5.1）
+# 一台机器只有一个采集浏览器（一个端口、一个 profile）。两个任务同时跑会互相抢页面：
+# S5 真机复现——任务 #88 抢在 #86 的浏览器上跑，两边交替导航，最终 #88 失败。
+# 因此同一时刻只允许一个任务持有浏览器；第二个任务立刻失败并说清"谁在占用"。
+# ---------------------------------------------------------------------------
+_OWNER_GUARD = threading.Lock()
+_OWNER: int | None = None
+_OWNER_DEPTH = 0
+
+
+class BrowserBusy(SourceUnavailable):
+    """另一个任务正占用采集浏览器（表现是"现在不能采集"，不是程序错误）。"""
+
+
+def acquire_browser(owner: int | None) -> None:
+    """占用采集浏览器；同一个任务可重复占用（计数），别的任务直接报错。"""
+    global _OWNER, _OWNER_DEPTH
+    with _OWNER_GUARD:
+        if _OWNER is None:
+            _OWNER = owner
+            _OWNER_DEPTH = 1
+            return
+        if _OWNER == owner:
+            _OWNER_DEPTH += 1
+            return
+        holder = _OWNER
+    raise BrowserBusy(
+        f"已有采集任务正在使用浏览器（任务 #{holder}）。同一时刻只允许一个采集任务，"
+        "请等它结束后再点「立即跑」"
+    )
+
+
+def release_browser(owner: int | None) -> None:
+    global _OWNER, _OWNER_DEPTH
+    with _OWNER_GUARD:
+        if _OWNER is None or _OWNER != owner:
+            return
+        _OWNER_DEPTH -= 1
+        if _OWNER_DEPTH <= 0:
+            _OWNER = None
+            _OWNER_DEPTH = 0
+
+
+def browser_owner() -> int | None:
+    with _OWNER_GUARD:
+        return _OWNER
+
 
 def _port_open(port: int) -> bool:
     """127.0.0.1:port 是否有程序在监听（不走系统代理设置）。"""
@@ -419,6 +467,7 @@ def default_daily_quota() -> DailyQuota:
 
 
 __all__ = [
+    "BrowserBusy",
     "CdpClient",
     "CdpEndpoint",
     "CdpError",
@@ -427,10 +476,13 @@ __all__ = [
     "CdpUnavailable",
     "DailyQuota",
     "DebugChrome",
+    "acquire_browser",
+    "browser_owner",
     "cookie_for_set",
     "cookies_for_domain",
     "default_daily_quota",
     "default_debug_chrome",
     "discover_endpoint",
     "endpoint_from_url",
+    "release_browser",
 ]

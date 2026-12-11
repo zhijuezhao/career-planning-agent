@@ -97,3 +97,14 @@ def test_warnings_are_rendered():
     text = SummaryService.render_text(summary)
     assert "⚠ 第 3 条详情页缺少描述" in text
     assert summary["metrics"]["collected"] == 1
+
+
+def test_cancelled_task_says_so_instead_of_pretending_finished():
+    """取消不是完成：不能出现"采集 15 条（完成）"这种话，也不能承诺数据已入库。"""
+    ctx = _ctx({"collected": 6, "staged": 6, "step_count": 2})
+    summary = _build(_task(status="cancelled", task_type="job_collect"), ctx)
+    assert summary["headline"].startswith("任务已取消")
+    assert "完成" not in summary["headline"]
+    assert "已采到 6 条" in summary["headline"]
+    assert "进行到第 2 步" in summary["headline"]
+    assert "不会入库" in summary["headline"]

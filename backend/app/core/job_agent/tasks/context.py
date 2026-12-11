@@ -10,6 +10,7 @@ from loguru import logger
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.job_agent.tasks.cancel_flags import ensure_running
 from app.domain.models.agent_task import AgentTask, AgentTaskStep
 
 
@@ -33,6 +34,8 @@ class TaskContext:
 
     @asynccontextmanager
     async def step(self, key: str, name: str = "", **stats):
+        # 被取消的任务不许再开新步骤：否则取消之后还会继续产生"已完成"的步骤记录。
+        ensure_running(self.task.id, f"步骤 {key} 开始前")
         attempt = (
             await self.session.execute(
                 select(func.count())
