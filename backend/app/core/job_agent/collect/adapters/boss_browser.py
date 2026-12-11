@@ -35,7 +35,14 @@ from loguru import logger
 
 from app.config import get_settings
 from app.core.job_agent.collect.adapters.registry import register_source
-from app.core.job_agent.collect.browser import DailyQuota, DebugChrome, default_daily_quota, default_debug_chrome
+from app.core.job_agent.collect.browser import (
+    DailyQuota,
+    DebugChrome,
+    acquire_browser,
+    default_daily_quota,
+    default_debug_chrome,
+    release_browser,
+)
 from app.core.job_agent.collect.browser.cdp import cookies_for_domain
 from app.core.job_agent.collect.browser.cities import NATIONWIDE_CITY_CODE, city_code
 from app.core.job_agent.collect.browser.driver import CdpDriver
@@ -56,6 +63,7 @@ from app.core.job_agent.collect.browser.scripts import (
 )
 from app.core.job_agent.collect.salary import parse_salary, salary_unit_is_inferred
 from app.core.job_agent.collect.types import CollectTarget, RawJobRow, SourceBlocked, SourceUnavailable
+from app.core.job_agent.tasks.cancel_flags import ensure_running
 
 BOSS_HOST = "https://www.zhipin.com"
 BOSS_DOMAIN = "www.zhipin.com"
@@ -291,15 +299,20 @@ class BossBrowserAdapter:
         return await asyncio.to_thread(self._collect, target)
 
     def _collect(self, target: CollectTarget) -> list[RawJobRow]:
+        # 单飞 + 取消：先占浏览器（别的任务在跑就直接说清楚谁在占），再开浏览器。
+        acquire_browser(target.task_id)
         try:
+            ensure_running(target.task_id, "采集开始前")
             if not self.chrome.open():
                 raise SourceUnavailable("采集 Chrome 未能启动，请检查 Chrome 安装与调试端口设置")
+            ensure_running(target.task_id, "浏览器打开后")
             return self._collect_with_browser(target)
         finally:
             # 无论成功、风控停止还是解析失败，都断开 CDP 连接并结束这次浏览器使用。
             # 先断连接再关浏览器：避免关进程时留下半开的 WebSocket。
             self.driver.close()
             self.chrome.close()
+            release_browser(target.task_id)
 
     def _inject_login_state(self) -> int:
         """把登录态注入浏览器，返回写入条数。
@@ -364,12 +377,14 @@ class BossBrowserAdapter:
             if not worker:
                 raise SourceUnavailable("无法打开 BOSS 搜索页")
             for page in range(1, max(1, target.max_pages) + 1):
+                ensure_running(target.task_id, f"第 {page} 页开始前")
                 if page > 1:
                     if self.facade.evaluate(worker, JS_IS_SCROLL_LIST) is True:
                         self._scroll_more(worker)
                     else:
                         self.facade.navigate(worker, search_url(target.title, code, page=page))
                 self.sleep(self.randint(*LIST_DELAY_S))
+                ensure_running(target.task_id, f"第 {page} 页读取前")
                 self.facade.wait_for_load(worker, timeout=10)
                 self._raise_if_risk(worker)
                 jobs = self._read_list(worker)
@@ -377,6 +392,7 @@ class BossBrowserAdapter:
                 if not fresh:
                     break
                 for item in fresh:
+                    ensure_running(target.task_id, "打开下一条详情前")
                     seen.add(item["url"])
                     if not self.quota.take():  # 每打开一个详情页消耗 1 个当日额度
                         self.stop_reason = self._quota_exhausted()
@@ -390,6 +406,7 @@ class BossBrowserAdapter:
                     else:
                         self.facade.navigate(detail_tab, detail_url)
                     self.sleep(self.randint(*DETAIL_DELAY_S))
+                    ensure_running(target.task_id, "详情页读取前")
                     self.facade.wait_for_load(detail_tab, timeout=10)
                     self._raise_if_risk(detail_tab)
                     detail = _json(self.facade.evaluate(detail_tab, JS_EXTRACT_DETAIL))

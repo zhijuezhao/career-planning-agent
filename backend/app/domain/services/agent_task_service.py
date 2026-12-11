@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.job_agent.tasks import TASK_REGISTRY, TaskRunner
+from app.core.job_agent.tasks.cancel_flags import clear_cancel, request_cancel
 from app.domain.models.agent_task import AgentTask, AgentTaskStep
 from app.infrastructure.database import async_session_factory
 
@@ -113,6 +114,8 @@ async def start_task(session: AsyncSession, task_id: int) -> AgentTask:
         task.error = None
         task.progress = 0
     await session.commit()
+    # 重试一个刚被取消的任务时，先把上一轮的取消标记清掉，否则新的一轮会被立刻打断。
+    clear_cancel(task_id)
     schedule_task_run(task_id)
     return task
 
@@ -123,6 +126,9 @@ async def cancel_task(session: AsyncSession, task_id: int) -> AgentTask:
         raise ValueError("任务不存在")
     if task.status not in {"pending", "running"}:
         raise ValueError(f"当前状态不可取消: {task.status}")
+    # 先置内存标记：采集线程在下一个检查点会自己停下（线程无法被 task.cancel 打断）。
+    # 只改数据库状态的话，任务会继续跑完并把状态写回 awaiting_review（S5 真机复现过）。
+    request_cancel(task_id)
     task.status = "cancelled"
     task.finished_at = _now()
     await session.commit()
