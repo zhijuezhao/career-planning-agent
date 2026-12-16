@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app.core.skills import match_skill_overlap
+from app.domain.models.collect import JobFamily
 from app.domain.models.dimension_score import DimensionScore
 from app.domain.models.dimension_weight import DimensionWeight
 from app.domain.models.job import JobProfile
@@ -225,6 +226,9 @@ async def _do_search(
 
     stmt = (
         select(JobMatchEmbedding, distance_expr.label("distance"))
+        .join(JobProfile, JobProfile.id == JobMatchEmbedding.job_profile_id)
+        # 岗位二级树：向量匹配只在「细分画像」层比；大类汇总画像（node_type=category）不参与
+        .where(JobProfile.node_type != "category")
         .order_by(distance_expr)
         .limit(top_k)
     )
@@ -451,6 +455,66 @@ def compute_match_score(
     return round(final_score, 4), analysis
 
 
+async def _load_family_map(session) -> dict[int, JobFamily]:
+    rows = (await session.execute(select(JobFamily))).scalars().all()
+    return {row.id: row for row in rows}
+
+
+def _tree_fields(
+    job_profile: JobProfile | None,
+    fam_map: dict[int, JobFamily],
+    parent_titles: dict[int, str | None] | None = None,
+) -> dict[str, Any]:
+    """岗位二级树的返回字段：命中细分画像后带出它所属的大类。
+
+    返回 `job_title` / `category_title` / `specialty_title` / `path`：
+    `path = [大类, 细分]`（没有大类时只有细分；都没有时为空）。
+    优先级：画像所属细分族 → parent_id 指到的大类画像标题。
+    """
+    if job_profile is None:
+        return {"job_title": None, "category_title": None, "specialty_title": None, "path": []}
+    parent_titles = parent_titles or {}
+    fam = fam_map.get(job_profile.family_id) if job_profile.family_id else None
+    specialty = job_profile.title
+    category: str | None = None
+    if fam is not None:
+        if int(fam.level or 2) == 1:
+            # 画像直接挂在大类族下（少见）：大类名即族名
+            category = fam.title
+        else:
+            specialty = fam.title or job_profile.title
+            parent = fam_map.get(fam.parent_id) if fam.parent_id else None
+            if parent is not None and int(parent.level or 2) == 1:
+                category = parent.title
+    if category is None and job_profile.parent_id:
+        category = parent_titles.get(job_profile.parent_id)
+    path = [part for part in (category, specialty) if part]
+    return {
+        "job_title": job_profile.title,
+        "category_title": category,
+        "specialty_title": specialty,
+        "path": path,
+    }
+
+
+async def job_tree_fields_for_profiles(session, profiles: list[JobProfile | None]) -> dict[int, dict]:
+    """批量给一批岗位画像补上树路径（给匹配记录列表复用，避免逐条查）。"""
+    valid = [p for p in profiles if p is not None]
+    if not valid:
+        return {}
+    fam_map = await _load_family_map(session)
+    parent_ids = {int(p.parent_id) for p in valid if p.parent_id}
+    parent_titles: dict[int, str | None] = {}
+    if parent_ids:
+        rows = (
+            await session.execute(
+                select(JobProfile.id, JobProfile.title).where(JobProfile.id.in_(parent_ids))
+            )
+        ).all()
+        parent_titles = {int(pid): title for pid, title in rows}
+    return {int(p.id): _tree_fields(p, fam_map, parent_titles) for p in valid}
+
+
 def _candidate_scores(snapshot: ProfileSnapshot) -> dict[str, float]:
     """候选方六维分数：读快照冻结 JSON（**只保留有分的维度**）。
 
@@ -633,6 +697,9 @@ async def _score_hits(
     # B5：学生侧技能也读同一份冻结快照（`five_layers_json.hard_skills.tags`）
     user_skills = _candidate_skills(snapshot)
     skill_weight = float(get_settings().matching_skill_weight or 0.0)
+    # 岗位二级树：一次把全量岗位族读进来，给每条命中补「大类 › 细分」路径
+    fam_map = await _load_family_map(session)
+    parent_titles: dict[int, str | None] = {}
 
     results: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
@@ -712,11 +779,26 @@ async def _score_hits(
             # 有画像但没版本 → 无法比较，如实标注（不假装一致）
             analysis["scale_version_unknown"] = True
 
+        if (
+            job_profile is not None
+            and isinstance(job_profile.parent_id, int)
+            and job_profile.parent_id not in parent_titles
+        ):
+            parent = (
+                await session.execute(
+                    select(JobProfile.id, JobProfile.title).where(
+                        JobProfile.id == job_profile.parent_id
+                    )
+                )
+            ).first()
+            parent_titles[int(job_profile.parent_id)] = parent[1] if parent else None
+
         results.append({
             "job_profile_id": job_profile_id,
             "match_score": score,
             "distance": distance,
             "analysis": analysis,
+            **_tree_fields(job_profile, fam_map, parent_titles),
             # 去重用的临时键（同名不同等级只留最高分那条），返回前会被 pop 掉
             "_title": job_profile.title if job_profile is not None else None,
         })
@@ -866,9 +948,13 @@ async def _rule_only_results(
         return []
 
     skill_weight = float(get_settings().matching_skill_weight or 0.0)
+    fam_map = await _load_family_map(session)
     jobs = (
         await session.execute(
-            select(JobProfile).order_by(JobProfile.id.asc()).limit(RULE_ONLY_SCAN_LIMIT)
+            select(JobProfile)
+            .where(JobProfile.node_type != "category")  # 大类汇总画像不参与匹配
+            .order_by(JobProfile.id.asc())
+            .limit(RULE_ONLY_SCAN_LIMIT)
         )
     ).scalars().all()
 
@@ -901,6 +987,7 @@ async def _rule_only_results(
             "match_score": score,
             "distance": NO_VECTOR_DISTANCE,
             "analysis": analysis,
+            **_tree_fields(job, fam_map),
             "_title": job.title,
         })
 
@@ -910,8 +997,14 @@ async def _rule_only_results(
 
 async def _catalog_results(top_k: int, session) -> list[dict[str, Any]]:
     """**兜底 3**：连有画像的岗位都没有 → 返回最新入库的岗位，**明确标注无依据**。"""
+    fam_map = await _load_family_map(session)
     jobs = (
-        await session.execute(select(JobProfile).order_by(JobProfile.id.desc()).limit(top_k))
+        await session.execute(
+            select(JobProfile)
+            .where(JobProfile.node_type != "category")
+            .order_by(JobProfile.id.desc())
+            .limit(top_k)
+        )
     ).scalars().all()
     # 2026-10-26：同名不同等级只留最新一条（用户反馈"推荐岗位不能重复"）
     seen: set[str] = set()
@@ -933,6 +1026,7 @@ async def _catalog_results(top_k: int, session) -> list[dict[str, Any]]:
                 "dimension_matches": {},
                 "weights_used": {},
             },
+            **_tree_fields(job, fam_map),
         }
         for job in picked
     ]

@@ -38,6 +38,11 @@ export interface MatchResultItem {
   match_score: number
   distance: number
   analysis: MatchAnalysis
+  /** 岗位二级树：命中细分画像后带出的岗位标题 / 大类 / 细分 / 路径 [大类, 细分] */
+  job_title?: string | null
+  category_title?: string | null
+  specialty_title?: string | null
+  path?: string[]
 }
 
 /** 匹配执行请求 */
@@ -78,6 +83,10 @@ export interface MatchRecordItem {
   analysis?: Record<string, any> | null
   rubric_version?: string | null
   matched_at?: string | null
+  /** 岗位二级树：大类 / 细分 / 路径 [大类, 细分] */
+  category_title?: string | null
+  specialty_title?: string | null
+  path?: string[]
 }
 
 /** GET /matching/snapshots/{id}/records */

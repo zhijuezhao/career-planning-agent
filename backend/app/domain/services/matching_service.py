@@ -100,6 +100,10 @@ async def run_matching(
             match_score=r["match_score"],
             distance=r["distance"],
             analysis=MatchAnalysis(**r["analysis"]),
+            job_title=r.get("job_title"),
+            category_title=r.get("category_title"),
+            specialty_title=r.get("specialty_title"),
+            path=list(r.get("path") or []),
         )
         for r in raw
     ]

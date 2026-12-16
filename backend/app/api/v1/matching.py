@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1._params import IDPath
 from app.api.v1.auth import require_auth
+from app.core.matching.job_matcher import job_tree_fields_for_profiles
 from app.domain.models.job import JobProfile
 from app.domain.models.match_record import JobMatchRecord
 from app.domain.models.profile_snapshot import ProfileSnapshot
@@ -114,25 +115,31 @@ async def list_match_records(
 
     rows = (
         await db.execute(
-            select(JobMatchRecord, JobProfile.title)
+            select(JobMatchRecord, JobProfile)
             .join(JobProfile, JobProfile.id == JobMatchRecord.job_profile_id)
             .where(JobMatchRecord.profile_snapshot_id == snapshot_id)
             .order_by(JobMatchRecord.rank.asc(), JobMatchRecord.id.asc())
         )
     ).all()
 
+    # 岗位二级树：给每条匹配记录补「大类 › 细分」路径
+    tree_fields = await job_tree_fields_for_profiles(db, [job for _record, job in rows])
+
     items = [
         MatchRecordItem(
             job_profile_id=record.job_profile_id,
-            job_title=title,
+            job_title=job.title,
             score=record.score,
             rank=record.rank,
             status=record.status,
             analysis=record.analysis,
             rubric_version=record.rubric_version,
             matched_at=record.matched_at,
+            category_title=tree_fields.get(job.id, {}).get("category_title"),
+            specialty_title=tree_fields.get(job.id, {}).get("specialty_title"),
+            path=list(tree_fields.get(job.id, {}).get("path") or []),
         )
-        for record, title in rows
+        for record, job in rows
     ]
     return MatchRecordListResponse(
         profile_snapshot_id=snapshot_id,

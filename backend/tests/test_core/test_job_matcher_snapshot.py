@@ -57,7 +57,13 @@ async def test_match_uses_snapshot_embedding_and_frozen_scores():
     weights_result = MagicMock()
     weights_result.scalars.return_value.all.return_value = [weight]
 
-    mock_session.execute = AsyncMock(side_effect=[search_result, scores_result, weights_result])
+    # 岗位二级树：打分前会读一次全量岗位族（补树路径）
+    families_result = MagicMock()
+    families_result.scalars.return_value.all.return_value = []
+
+    mock_session.execute = AsyncMock(
+        side_effect=[search_result, families_result, scores_result, weights_result]
+    )
 
     # 2026-10-25 十分制：缺维不再被当成"岗位无要求 = 满匹配"，所以这里必须显式给岗位六维。
     with patch(
@@ -98,7 +104,13 @@ async def test_match_weights_follow_job_industry():
     weights_result = MagicMock()
     weights_result.scalars.return_value.all.return_value = [weight]
 
-    mock_session.execute = AsyncMock(side_effect=[search_result, ind_result, scores_result, weights_result])
+    # 岗位二级树：打分前会读一次全量岗位族（补树路径）
+    families_result = MagicMock()
+    families_result.scalars.return_value.all.return_value = []
+
+    mock_session.execute = AsyncMock(
+        side_effect=[search_result, families_result, ind_result, scores_result, weights_result]
+    )
 
     results = await match_user_to_jobs(1, snap, top_k=5, session=mock_session)
 

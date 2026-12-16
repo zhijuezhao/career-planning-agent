@@ -9,7 +9,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Refresh, Search, WarningFilled } from '@element-plus/icons-vue'
+import { Folder, FolderOpened, Refresh, Search, WarningFilled } from '@element-plus/icons-vue'
 import { matchingApi, type MatchRunResponse } from '@/api/matching'
 import { jobsApi, type JobProfileResponse } from '@/api/jobs'
 import { useJourneyStore } from '@/stores/journey'
@@ -87,6 +87,7 @@ async function runMatch(forcedSnapshotId?: number): Promise<void> {
   matches.value = []
   jobDetails.value = {}
   fallback.value = null
+  collapsedGroups.value = {}
   try {
     const snapshotId = forcedSnapshotId ?? (await resolveSnapshotId())
     if (snapshotId == null) {
@@ -153,6 +154,33 @@ function dimensionRows(item: MatchedItem) {
 }
 
 const hasMatches = computed(() => matches.value.length > 0)
+
+/** 岗位二级树展示：按大类文件夹分组（保留原始排名 index，组内顺序即匹配分从高到低） */
+interface MatchGroup {
+  key: string
+  category: string
+  items: { item: MatchedItem; index: number }[]
+}
+const groupedMatches = computed<MatchGroup[]>(() => {
+  const groups: MatchGroup[] = []
+  const map = new Map<string, MatchGroup>()
+  matches.value.forEach((item, index) => {
+    const category = item.category_title || '其他岗位'
+    let group = map.get(category)
+    if (!group) {
+      group = { key: category, category, items: [] }
+      map.set(category, group)
+      groups.push(group)
+    }
+    group.items.push({ item, index })
+  })
+  return groups
+})
+/** 折叠状态（默认全部展开）；重新匹配时清空 */
+const collapsedGroups = ref<Record<string, boolean>>({})
+function toggleGroup(key: string): void {
+  collapsedGroups.value = { ...collapsedGroups.value, [key]: !collapsedGroups.value[key] }
+}
 
 function goBack(): void {
   void router.push('/guide/parse')
@@ -242,56 +270,82 @@ function confirmSelection(): void {
         <span>{{ fallbackHint }}</span>
       </div>
 
-      <div class="match-list">
-        <article v-for="(item, index) in matches" :key="item.job_profile_id" class="u-card match-card">
-          <div class="mc-head">
-            <span class="mc-rank u-num">{{ String(index + 1).padStart(2, '0') }}</span>
-            <div class="mc-titles">
-              <h3>{{ detailOf(item.job_profile_id)?.title || `岗位 #${item.job_profile_id}` }}</h3>
-              <p>
-                <template v-if="detailOf(item.job_profile_id)">
-                  {{ detailOf(item.job_profile_id)?.industry || '行业未标注' }}
-                  · {{ detailOf(item.job_profile_id)?.level || '等级未标注' }}
-                  · {{ detailOf(item.job_profile_id)?.salary_range || '薪资面议' }}
-                </template>
-                <template v-else>岗位详情暂时获取失败，仅展示匹配分数</template>
-              </p>
-            </div>
-            <RingGauge :value="percentOf(item)" label="匹配" unit="%" :size="66" />
-          </div>
-
-          <p v-if="formatSummary(detailOf(item.job_profile_id)?.summary ?? null)" class="mc-summary">
-            {{ formatSummary(detailOf(item.job_profile_id)?.summary ?? null) }}
-          </p>
-
-          <div v-if="detailOf(item.job_profile_id)" class="mc-tags">
-            <span v-if="detailOf(item.job_profile_id)?.education_requirement" class="u-tag">
-              {{ detailOf(item.job_profile_id)?.education_requirement }}
+      <div class="match-groups">
+        <section v-for="group in groupedMatches" :key="group.key" class="match-group">
+          <button type="button" class="group-head" @click="toggleGroup(group.key)">
+            <el-icon class="gh-icon">
+              <FolderOpened v-if="!collapsedGroups[group.key]" />
+              <Folder v-else />
+            </el-icon>
+            <span class="gh-title">{{ group.category }}</span>
+            <span class="gh-count">{{ group.items.length }} 个岗位</span>
+            <span class="gh-meta">
+              最高 {{ percentOf(group.items[0].item) }}%
+              <span class="gh-arrow">{{ collapsedGroups[group.key] ? '展开' : '收起' }}</span>
             </span>
-            <span v-if="detailOf(item.job_profile_id)?.experience_requirement" class="u-tag">
-              {{ detailOf(item.job_profile_id)?.experience_requirement }}
-            </span>
-            <span class="u-tag u-tag--acc">匹配度 {{ percentOf(item) }}%</span>
-          </div>
-
-          <div class="mc-dims">
-            <div class="mc-dims-head">
-              <span>六维契合度</span>
-              <span class="mc-meta">
-                向量 {{ formatPercent(item.analysis?.vector_similarity) }}
-                · 维度 {{ formatPercent(item.analysis?.dimension_score) }}
-              </span>
-            </div>
-            <div v-if="dimensionRows(item).length" class="mc-dim-list">
-              <div v-for="row in dimensionRows(item)" :key="row.key" class="mc-dim">
-                <span class="mc-dim-name">{{ row.key }}</span>
-                <div class="mc-bar"><i :style="{ width: `${row.ratio}%` }" /></div>
-                <b class="u-num">{{ row.ratio }}%</b>
+          </button>
+          <div v-show="!collapsedGroups[group.key]" class="match-list">
+            <article
+              v-for="entry in group.items"
+              :key="entry.item.job_profile_id"
+              class="u-card match-card"
+            >
+              <div class="mc-head">
+                <span class="mc-rank u-num">{{ String(entry.index + 1).padStart(2, '0') }}</span>
+                <div class="mc-titles">
+                  <p v-if="entry.item.path && entry.item.path.length" class="mc-path">
+                    {{ entry.item.path.join(' › ') }}
+                  </p>
+                  <h3>{{ detailOf(entry.item.job_profile_id)?.title || `岗位 #${entry.item.job_profile_id}` }}</h3>
+                  <p>
+                    <template v-if="detailOf(entry.item.job_profile_id)">
+                      {{ detailOf(entry.item.job_profile_id)?.industry || '行业未标注' }}
+                      · {{ detailOf(entry.item.job_profile_id)?.level || '等级未标注' }}
+                      · {{ detailOf(entry.item.job_profile_id)?.salary_range || '薪资面议' }}
+                    </template>
+                    <template v-else>岗位详情暂时获取失败，仅展示匹配分数</template>
+                  </p>
+                </div>
+                <RingGauge :value="percentOf(entry.item)" label="匹配" unit="%" :size="66" />
               </div>
-            </div>
-            <p v-else class="mc-empty">本次匹配未返回维度明细</p>
+
+              <p
+                v-if="formatSummary(detailOf(entry.item.job_profile_id)?.summary ?? null)"
+                class="mc-summary"
+              >
+                {{ formatSummary(detailOf(entry.item.job_profile_id)?.summary ?? null) }}
+              </p>
+
+              <div v-if="detailOf(entry.item.job_profile_id)" class="mc-tags">
+                <span v-if="detailOf(entry.item.job_profile_id)?.education_requirement" class="u-tag">
+                  {{ detailOf(entry.item.job_profile_id)?.education_requirement }}
+                </span>
+                <span v-if="detailOf(entry.item.job_profile_id)?.experience_requirement" class="u-tag">
+                  {{ detailOf(entry.item.job_profile_id)?.experience_requirement }}
+                </span>
+                <span class="u-tag u-tag--acc">匹配度 {{ percentOf(entry.item) }}%</span>
+              </div>
+
+              <div class="mc-dims">
+                <div class="mc-dims-head">
+                  <span>六维契合度</span>
+                  <span class="mc-meta">
+                    向量 {{ formatPercent(entry.item.analysis?.vector_similarity) }}
+                    · 维度 {{ formatPercent(entry.item.analysis?.dimension_score) }}
+                  </span>
+                </div>
+                <div v-if="dimensionRows(entry.item).length" class="mc-dim-list">
+                  <div v-for="row in dimensionRows(entry.item)" :key="row.key" class="mc-dim">
+                    <span class="mc-dim-name">{{ row.key }}</span>
+                    <div class="mc-bar"><i :style="{ width: `${row.ratio}%` }" /></div>
+                    <b class="u-num">{{ row.ratio }}%</b>
+                  </div>
+                </div>
+                <p v-else class="mc-empty">本次匹配未返回维度明细</p>
+              </div>
+            </article>
           </div>
-        </article>
+        </section>
       </div>
 
       <div class="confirm-bar">
@@ -367,6 +421,58 @@ function confirmSelection(): void {
   font-weight: 700;
 }
 
+/* 岗位树分组（大类文件夹 › 细分岗位卡片） */
+.match-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.match-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.group-head:hover {
+  background: var(--surface-3);
+}
+.gh-icon {
+  flex: none;
+  font-size: 16px;
+  color: #e6a23c;
+}
+.gh-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.gh-count {
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.gh-meta {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+.gh-arrow {
+  margin-left: 8px;
+  color: var(--acc);
+}
+
 /* 岗位卡 */
 .match-list {
   display: flex;
@@ -375,6 +481,12 @@ function confirmSelection(): void {
 }
 .match-card {
   padding: 18px;
+}
+.mc-path {
+  margin: 0 0 4px;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--acc);
 }
 .mc-head {
   display: flex;

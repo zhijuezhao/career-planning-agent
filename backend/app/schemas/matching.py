@@ -37,6 +37,12 @@ class MatchResultItem(BaseModel):
     #: 余弦距离。兜底结果没有向量距离 → 用 `NO_VECTOR_DISTANCE`(1.0) 作哨兵值。
     distance: float
     analysis: MatchAnalysis
+    # ── 岗位二级树（2026-12-16）：命中细分画像后带出它所属的大类 ──────────
+    job_title: str | None = None
+    category_title: str | None = None
+    specialty_title: str | None = None
+    #: 树路径 `[大类, 细分]`；没有大类时只有细分
+    path: list[str] = []
 
 
 class MatchRunRequest(BaseModel):
@@ -75,6 +81,10 @@ class MatchRecordItem(BaseModel):
     analysis: dict | None = None
     rubric_version: str | None = None
     matched_at: datetime | None = None
+    #: 岗位二级树：大类 / 细分 / 路径 `[大类, 细分]`
+    category_title: str | None = None
+    specialty_title: str | None = None
+    path: list[str] = []
 
 
 class MatchRecordListResponse(BaseModel):
