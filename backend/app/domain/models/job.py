@@ -76,6 +76,17 @@ class JobProfile(Base):
     #: 综合了哪几条招聘、`excluded_noise` 丢了什么、模型对等级初判的异议、
     #: 提示词版本与生成时间（"只重跑聚合"时用来对比）。
     aggregate_card: Mapped[dict | None] = mapped_column(JSONB)
+    # ── 岗位树（2026-12-16）───────────────────────────────────────────────────
+    #: 这个画像属于哪个细分岗位族（大类画像为空；存量画像为空，靠 title_key 归口）
+    family_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("job_families.id", ondelete="SET NULL"), nullable=True
+    )
+    #: 细分画像指向大类画像；大类画像为空
+    parent_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("job_profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    #: category=大类汇总画像 / specialty=细分画像（默认，存量全是细分）
+    node_type: Mapped[str] = mapped_column(String(20), nullable=False, server_default="specialty")
     # ⚠️ 这里**没有** `company_id`（B2-2 加过、2026-09-27 任务 3 删除）：
     # 岗位↔公司是多对多，"谁在招谁"的唯一真相是 `job_company_links`。
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

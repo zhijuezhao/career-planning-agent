@@ -112,6 +112,8 @@ docs/本地运行自动说明.md
 # 浏览器采集：采集专用 Chrome 配置目录与当日额度计数（含登录态，不进版本库）
 backend/.chrome-profile/
 backend/.state/
+# 弹窗登录用的宿主机配置目录（里面是 BOSS 登录态，等同账号凭证）
+.chrome-profile-boss-login/
 
 # === 公开仓库发布规则（2026-12-11，仓库已 public，宁严勿松）===
 # 上面那批老规则写的是 `docs/HANDOFF-*.md` 这类**根级路径**，而文件后来搬到
@@ -156,3 +158,9 @@ uploads/
 /.cursor/rules/mine.mdc
 /.qoder/rules/mine.md
 /.github/copilot-instructions.md
+
+# 本机过程产物：AI 工具会话/记忆库、脚本目录里的数据库备份 dump、pytest 原始日志
+.dsh-meow/
+backend/scripts/_backup/
+backend/pytest_*.log
+*.log

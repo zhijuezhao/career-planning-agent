@@ -77,11 +77,41 @@ async def list_tasks(
             query.order_by(AgentTask.id.desc()).offset(max(0, skip)).limit(min(max(limit, 1), 100))
         )
     ).scalars().all()
+    await close_finished_reviews(session, list(rows))
     return list(rows), total
 
 
+async def close_finished_reviews(session: AsyncSession, tasks: list[AgentTask]) -> int:
+    """待审批但已没有待审样本的任务要收口，历史任务也能自动收尾。
+
+    否则「待审批」会一直挂在运行记录里——审核早就做完了，列表却还在等人点。
+    """
+    ids = [task.id for task in tasks if task.status == "awaiting_review"]
+    if not ids:
+        return 0
+    from app.domain.models.collect import CollectStaging
+    from app.domain.services import collect_service
+
+    pending = set(
+        (
+            await session.execute(
+                select(CollectStaging.task_id)
+                .where(CollectStaging.task_id.in_(ids), CollectStaging.status == "staged")
+                .distinct()
+            )
+        ).scalars()
+    )
+    closed = await collect_service.close_review_if_done(
+        session, {task_id for task_id in ids if task_id not in pending}
+    )
+    return len(closed)
+
+
 async def get_task(session: AsyncSession, task_id: int) -> AgentTask | None:
-    return await session.get(AgentTask, task_id)
+    task = await session.get(AgentTask, task_id)
+    if task is not None:
+        await close_finished_reviews(session, [task])
+    return task
 
 
 async def get_steps(session: AsyncSession, task_id: int) -> list[AgentTaskStep]:
@@ -180,6 +210,7 @@ async def recover_stale_tasks(
 
 __all__ = [
     "cancel_task",
+    "close_finished_reviews",
     "create_task",
     "get_steps",
     "get_task",

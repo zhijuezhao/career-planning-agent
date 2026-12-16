@@ -247,15 +247,43 @@ async def node_quality_judge(state: JobImportState) -> dict:
 
 
 async def node_extract(state: JobImportState) -> dict:
+    """逐行抽结构化字段（LLM）。
+
+    边界与兜底：
+    - **并发限流**：以前是一行一行串行 await，24 条样本光抽取就要 2~3 分钟；
+      这里用信号量把并发压到 `import_extract_concurrency`（默认 3），既缩短耗时
+      又不会把模型服务打到限流。
+    - **顺序不变**：结果按输入下标回填，`merge_rows_for_persist` 依赖逐行对齐。
+    - **单行失败不影响整批**：`job_extractor` 内部已回落默认结构；万一它抛异常，
+      这里也只会让这一行是空提取，不会让整批入库失败。
+    """
+    import asyncio
+
+    from app.config import get_settings
     from app.core.job_agent.tools.job_extractor import job_extractor
 
-    extracted: list[dict] = []
-    for row in state["passed_rows"]:
-        job_text = _row_to_text(row)
-        extract_result = await job_extractor.ainvoke({"job_text": job_text})
-        extracted.append(extract_result)
+    rows = state["passed_rows"]
+    extracted: list[dict] = [{} for _ in rows]
+    if not rows:
+        return {"extracted_rows": extracted, "status": "extracted"}
 
-    logger.info("Import: extraction completed | rows={}", len(extracted))
+    concurrency = max(1, int(getattr(get_settings(), "import_extract_concurrency", 3) or 3))
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def _extract_one(index: int, row: dict) -> None:
+        async with semaphore:
+            try:
+                result = await job_extractor.ainvoke({"job_text": _row_to_text(row)})
+                extracted[index] = result if isinstance(result, dict) else {}
+            except Exception as exc:  # noqa: BLE001 - 单行抽取失败不该拖垮整批
+                logger.warning(
+                    "Import: 抽取单行失败（该行按空提取继续）| index={} | error={}", index, exc
+                )
+
+    await asyncio.gather(*(_extract_one(i, row) for i, row in enumerate(rows)))
+    logger.info(
+        "Import: extraction completed | rows={} | concurrency={}", len(extracted), concurrency
+    )
     return {"extracted_rows": extracted, "status": "extracted"}
 
 
@@ -269,32 +297,52 @@ async def node_portrait(state: JobImportState) -> dict:
             "total_exported": len(state.get("passed_rows") or []),
             "status": "completed",
         }
+    import asyncio
     import json
 
+    from app.config import get_settings
     from app.core.job_agent.tools.portrait_builder import portrait_builder
 
-    portraits: list[dict] = []
+    rows = state["passed_rows"]
+    portraits: list[dict] = [{} for _ in rows]
     failed = 0
     errors: list[str] = []
-    for row in state["passed_rows"]:
-        job_data_str = json.dumps(row, ensure_ascii=False)
-        portrait_result = await portrait_builder.ainvoke({"job_data": job_data_str})
-        portraits.append(portrait_result)
+
+    # 与 extract 同样的边界：并发限流 + 按输入下标回填（保持行对齐）+ 单行失败不炸整批。
+    concurrency = max(1, int(getattr(get_settings(), "import_extract_concurrency", 3) or 3))
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def _build_one(index: int, row: dict) -> tuple[int, dict]:
+        async with semaphore:
+            try:
+                job_data_str = json.dumps(row, ensure_ascii=False)
+                result = await portrait_builder.ainvoke({"job_data": job_data_str})
+                return index, result if isinstance(result, dict) else {}
+            except Exception as exc:  # noqa: BLE001 - 单行画像失败按"失败但继续"处理
+                return index, {"portrait_ok": False, "portrait_error": str(exc)[:200]}
+
+    for index, result in await asyncio.gather(*(_build_one(i, r) for i, r in enumerate(rows))):
+        portraits[index] = result
         # 2026-09-27：portrait 失败**必须可见**（`portrait_builder` 会返回 portrait_ok=False
         # 并**仍然**给一份默认结构，好让流水线继续）—— 否则又会出现"导入显示 100% 成功、
         # 画像其实全是默认值"（#853 的 82 行里 73 行如此，见 §20.1）。
-        if not portrait_result.get("portrait_ok", True):
+        if not result.get("portrait_ok", True):
             failed += 1
             if len(errors) < 5:
-                title = row.get("title") or "未知岗位"
-                errors.append(f"{title}：{portrait_result.get('portrait_error')}"[:200])
+                title = (rows[index] or {}).get("title") or "未知岗位"
+                errors.append(f"{title}：{result.get('portrait_error')}"[:200])
             logger.warning(
                 "Import: 画像生成失败（将落默认值）| title={!r} | error={}",
-                row.get("title"),
-                portrait_result.get("portrait_error"),
+                (rows[index] or {}).get("title"),
+                result.get("portrait_error"),
             )
 
-    logger.info("Import: portraits generated | rows={} | failed={}", len(portraits), failed)
+    logger.info(
+        "Import: portraits generated | rows={} | failed={} | concurrency={}",
+        len(portraits),
+        failed,
+        concurrency,
+    )
     return {
         "portrait_rows": portraits,
         "portrait_stats": {

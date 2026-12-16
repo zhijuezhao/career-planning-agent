@@ -8,11 +8,10 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from loguru import logger
-from sqlalchemy import select
-
 from app.domain.models.collect import IndustryTaxonomy
 from app.infrastructure.database import async_session_factory
+from loguru import logger
+from sqlalchemy import select
 
 INDUSTRIES = [
     {

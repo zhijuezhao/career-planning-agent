@@ -253,6 +253,58 @@ class TestAggregateRoles:
             assert key in stats, key
         assert stats["prompt_version"] == svc.AGGREGATE_PROMPT_VERSION
 
+    @pytest.mark.asyncio
+    async def test_groups_are_prepared_concurrently_but_written_in_order(self, wired, monkeypatch):
+        """2026-12-15：多组 LLM 并发准备（上限可配），落库仍按原顺序串行。"""
+        import asyncio
+
+        from app.config import get_settings
+
+        monkeypatch.setattr(get_settings(), "aggregate_concurrency", 2, raising=False)
+
+        state = {"active": 0, "peak": 0}
+
+        async def slow_aggregate(payload):
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+            try:
+                await asyncio.sleep(0.02)
+                return _card()
+            finally:
+                state["active"] -= 1
+
+        monkeypatch.setattr(svc, "job_aggregator", _StubTool(slow_aggregate))
+
+        stats = await svc.aggregate_roles(_session())
+
+        assert state["peak"] == 2, "两组应同时在跑（并发上限 2）"
+        assert stats["ok"] == 2
+        titles = [call["title"] for call in wired["upsert"]]
+        assert titles == ["Java", "前端开发"], "落库顺序必须稳定"
+
+    @pytest.mark.asyncio
+    async def test_hanging_group_times_out_without_blocking_others(self, wired, monkeypatch):
+        """单组 LLM 卡住 → 该组按失败计并留原因，其他组照常落库。"""
+        import asyncio
+
+        from app.config import get_settings
+
+        monkeypatch.setattr(get_settings(), "aggregate_llm_timeout_s", 0.05, raising=False)
+
+        async def hanging(payload):
+            if payload["role"] == "Java":
+                await asyncio.sleep(5)
+            return _card()
+
+        monkeypatch.setattr(svc, "job_aggregator", _StubTool(hanging))
+
+        stats = await svc.aggregate_roles(_session())
+
+        assert stats["failed"] == 1
+        assert stats["ok"] == 1
+        assert any("java" in err.lower() for err in stats["errors"])
+        assert [call["title"] for call in wired["upsert"]] == ["前端开发"]
+
 
 class TestUpsertGroupWritesJobVector:
     """回归（2026-10-04 事故）：聚合落库时必须**顺手写岗位向量**。

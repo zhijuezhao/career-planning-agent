@@ -54,6 +54,13 @@ class JobFamily(Base):
     industry_code: Mapped[str] = mapped_column(
         String(64), ForeignKey("industry_taxonomy.code", ondelete="CASCADE"), nullable=False
     )
+    # 岗位树（2026-12-16）：1=大类（如「前端开发」），2=细分（如「Web前端」）。
+    # 采集只认 level=2 的叶子族；大类只用来归拢和汇总画像，不能直接当采集目标。
+    # 存量平铺岗位族默认 level=2、parent_id 为空 → 界面里归到「未归类」。
+    level: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="2")
+    parent_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("job_families.id", ondelete="SET NULL"), nullable=True
+    )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     title_key: Mapped[str] = mapped_column(String(200), nullable=False)
     aliases: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))

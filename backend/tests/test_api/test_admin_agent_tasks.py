@@ -93,10 +93,17 @@ def test_workflows_and_board(client: TestClient, admin_token: str, monkeypatch):
     workflows = client.get("/api/v1/admin/agent/tasks/workflows", headers=headers)
     assert workflows.status_code == 200, workflows.text
     types = {item["task_type"] for item in workflows.json()["workflows"]}
-    assert {"job_collect", "industry_automation"} <= types
+    assert {"job_collect", "industry_automation", "industry_discovery"} <= types
     job_collect = next(w for w in workflows.json()["workflows"] if w["task_type"] == "job_collect")
-    assert [step["key"] for step in job_collect["steps"]] == ["load_targets", "fetch_and_stage"]
+    assert [step["key"] for step in job_collect["steps"]] == [
+        "load_targets",
+        "fetch_and_stage",
+        "pipeline",
+    ]
     assert all(step["on_failure"] for step in job_collect["steps"])
+
+    discovery = next(w for w in workflows.json()["workflows"] if w["task_type"] == "industry_discovery")
+    assert [step["key"] for step in discovery["steps"]][0] == "discover_industries"
 
     resp = client.post(
         "/api/v1/admin/agent/tasks",
@@ -110,7 +117,7 @@ def test_workflows_and_board(client: TestClient, admin_token: str, monkeypatch):
         assert board.status_code == 200, board.text
         data = board.json()
         assert data["workflow"]["task_type"] == "job_collect"
-        assert [n["status"] for n in data["nodes"]] == ["pending", "pending"]
+        assert [n["status"] for n in data["nodes"]] == ["pending", "pending", "pending"]
         assert data["terminal"] is False
 
         missing = client.get("/api/v1/admin/agent/tasks/99999999/board", headers=headers)

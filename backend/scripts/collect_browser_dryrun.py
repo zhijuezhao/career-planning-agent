@@ -5,9 +5,10 @@
 唯一的外部影响是「每打开一个岗位详情页消耗 1 个当日采集额度」。
 
 用法（在 backend 目录下）：
+    python scripts/boss_login_qr.py
+        推荐：无窗口登录。二维码存成 .state/boss_login.png，手机扫码后自动写入登录态。
     python scripts/collect_browser_dryrun.py --login
-        首次使用：打开采集专用 Chrome，在窗口里登录 BOSS（建议用小号），
-        回到终端按回车后关闭浏览器。登录状态保存在采集专用配置目录里。
+        备用：弹出采集专用 Chrome 窗口人工登录（会弹窗，平时别用）。
     python scripts/collect_browser_dryrun.py --keyword 前端 --city 广州 --limit 10
         抓取并在屏幕上打印前 10 条。
 """

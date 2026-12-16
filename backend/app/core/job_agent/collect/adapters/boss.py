@@ -9,6 +9,7 @@ from loguru import logger
 
 from app.config import get_settings
 from app.core.job_agent.collect.adapters.registry import register_source
+from app.core.job_agent.collect.browser.login import cookie_header
 from app.core.job_agent.collect.salary import parse_salary
 from app.core.job_agent.collect.types import CollectTarget, RawJobRow, SourceBlocked, SourceUnavailable
 
@@ -30,7 +31,13 @@ class BossAdapter:
         settings = get_settings()
         cookie = (settings.boss_cookie or "").strip()
         if not cookie:
-            raise SourceUnavailable("BOSS_COOKIE 为空：BOSS 风控需要登录态")
+            # 登录窗口导出的 Cookie 文件是同一份凭证，接口采集也直接用它，
+            # 别让人为了"接口方式"再手动粘一次 BOSS_COOKIE。
+            cookie = cookie_header()
+        if not cookie:
+            raise SourceUnavailable(
+                "BOSS 登录态为空：点管理端「登录 BOSS」弹一次窗，登录后采集会自动带上 Cookie"
+            )
         headers = {
             "User-Agent": (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

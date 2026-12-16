@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections import Counter
@@ -29,6 +30,7 @@ from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.core.job_agent.aggregate import (
     _row_field,
     build_group_input,
@@ -129,7 +131,9 @@ async def aggregate_roles(
     """
     started = time.monotonic()
     rows = await _load_raw_rows(session)
-    groups = group_raw_rows(rows, titles=titles)
+    # 传入 min_postings 做小组合并：同一岗位被等级拆散后总量够门槛的，并进「不限」照常聚合，
+    # 避免"4+4 两组都不够 5 条 → 永远不出画像"（用户 2026-12-16）。
+    groups = group_raw_rows(rows, titles=titles, min_postings=min_postings)
 
     stats: dict[str, Any] = {
         "groups": len(groups),
@@ -145,33 +149,115 @@ async def aggregate_roles(
         "prompt_version": AGGREGATE_PROMPT_VERSION,
     }
 
+# ── 阶段 A：先算出"每组要问 LLM 什么"（纯计算，不碰 DB）─────────────────
+    eligible: list[dict[str, Any]] = []
     for (title_key, level), group_rows in sorted(groups.items()):
         if not group_rows:
             stats["skipped_empty"] += 1
             continue
-        # 用户硬规则：一个画像至少聚合 10 条岗位，否则不生成正式画像。
+        # 门槛：够 `min_postings` 就聚合，取该组**当前全部**岗位，不按"正好 5 条"切批；
+        # 不够的组跳过、留在 raw 等配额补采（见 `profile_quota_service`）。
         if min_postings and len(group_rows) < min_postings:
             stats["skipped_below_min"] = stats.get("skipped_below_min", 0) + 1
             continue
         if len(group_rows) > MAX_POSTINGS_PER_GROUP:
             group_rows = group_rows[:MAX_POSTINGS_PER_GROUP]
 
-        role = display_title(group_rows) or title_key
-        group_input = build_group_input(group_rows)
-        salary_stats = compute_salary_stats(group_rows)
-        industry_distribution, dominant_industry = _industry_stats(group_rows)
-        stats["postings"] += len(group_rows)
-        stats["by_level"][level] = stats["by_level"].get(level, 0) + 1
-
-        card = await job_aggregator.ainvoke(
+        eligible.append(
             {
-                "group_input": group_input,
-                "role": role,
+                "title_key": title_key,
                 "level": level,
-                "posting_count": len(group_rows),
+                "group_rows": group_rows,
+                "role": display_title(group_rows) or title_key,
+                "group_input": build_group_input(group_rows),
+                "salary_stats": compute_salary_stats(group_rows),
+                "industries": _industry_stats(group_rows),
             }
         )
 
+    # ── 阶段 B：并发跑 LLM（综合卡 + 六维画像），仍然不碰 DB ────────────────
+    # 以前是"一组接一组"：19 组 = 38 次串行调用，真机审批一次要 290~350 秒。
+    # 这里只把**纯计算**并发化；落库留在阶段 C 按原顺序串行执行，
+    # 因为 AsyncSession 不是并发安全的（同一 session 并发写会互相踩事务）。
+    concurrency = max(1, int(getattr(get_settings(), "aggregate_concurrency", 3) or 3))
+    call_timeout = float(getattr(get_settings(), "aggregate_llm_timeout_s", 120) or 120)
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def _prepare(item: dict[str, Any]) -> None:
+        async with semaphore:
+            try:
+                card = await asyncio.wait_for(
+                    job_aggregator.ainvoke(
+                        {
+                            "group_input": item["group_input"],
+                            "role": item["role"],
+                            "level": item["level"],
+                            "posting_count": len(item["group_rows"]),
+                        }
+                    ),
+                    timeout=call_timeout,
+                )
+            except Exception as exc:  # noqa: BLE001 - 单组超时/报错只算这一组失败
+                item["error"] = f"{type(exc).__name__}: {exc}"[:200]
+                return
+            item["card"] = card if isinstance(card, dict) else {}
+            if not item["card"].get("aggregate_ok"):
+                return
+
+            industry_distribution, dominant_industry = item["industries"]
+            card_payload = {
+                key: value
+                for key, value in item["card"].items()
+                if key not in ("aggregate_ok", "aggregate_error", "aggregate_problems")
+            }
+            # 把薪资统计并进卡片交给画像，让六维评分看得到真实薪资区间（而不是某一条的）
+            card_payload["salary_range"] = {
+                "envelope": item["salary_stats"]["envelope"],
+                "median": item["salary_stats"]["median"],
+            }
+            # P0-1：行业不再依赖模型产出 `top_industries`（提示词历史上从未产出该键）；
+            # 直接从本组原始行的 industry 归一化计数，主导行业 + 分布一起落库。
+            card_payload["top_industries"] = [name for name, _count in industry_distribution.most_common()]
+            card_payload["industry_distribution"] = dict(industry_distribution)
+            item["card_payload"] = card_payload
+            item["industry"] = dominant_industry
+
+            try:
+                item["portrait"] = await asyncio.wait_for(
+                    portrait_builder.ainvoke(
+                        {"job_data": json.dumps(card_payload, ensure_ascii=False)}
+                    ),
+                    timeout=call_timeout,
+                )
+            except Exception as exc:  # noqa: BLE001 - 画像失败按"默认值 + 可见失败"处理
+                item["portrait"] = {"portrait_ok": False, "portrait_error": str(exc)[:200]}
+
+    if eligible:
+        await asyncio.gather(*(_prepare(item) for item in eligible))
+
+    # ── 阶段 C：按原顺序落库（唯一碰 DB 的地方）──────────────────────────────
+    for item in eligible:
+        title_key = item["title_key"]
+        level = item["level"]
+        group_rows = item["group_rows"]
+        role = item["role"]
+        salary_stats = item["salary_stats"]
+        stats["postings"] += len(group_rows)
+        stats["by_level"][level] = stats["by_level"].get(level, 0) + 1
+
+        if item.get("error"):
+            stats["failed"] += 1
+            if len(stats["errors"]) < 10:
+                stats["errors"].append(f"{title_key}/{level}：{item['error']}")
+            logger.warning(
+                "综合卡调用失败，跳过该组 | title={!r} | level={} | error={}",
+                title_key,
+                level,
+                item["error"],
+            )
+            continue
+
+        card = item.get("card") or {}
         if not card.get("aggregate_ok"):
             stats["failed"] += 1
             if len(stats["errors"]) < 10:
@@ -184,26 +270,12 @@ async def aggregate_roles(
             )
             continue
 
-        card_payload = {
-            key: value
-            for key, value in card.items()
-            if key not in ("aggregate_ok", "aggregate_error", "aggregate_problems")
-        }
-        # 把薪资统计并进卡片交给画像，让六维评分看得到真实薪资区间（而不是某一条的）
-        card_payload["salary_range"] = {
-            "envelope": salary_stats["envelope"],
-            "median": salary_stats["median"],
-        }
-        # P0-1：行业不再依赖模型产出 `top_industries`（提示词历史上从未产出该键）；
-        # 直接从本组原始行的 industry 归一化计数，主导行业 + 分布一起落库。
-        card_payload["top_industries"] = [name for name, _count in industry_distribution.most_common()]
-        card_payload["industry_distribution"] = dict(industry_distribution)
+        card_payload = dict(item["card_payload"])
+        industry_distribution = card_payload["industry_distribution"]
+        dominant_industry = item.get("industry")
         card["top_industries"] = list(card_payload["top_industries"])
         card["industry"] = dominant_industry
-
-        portrait = await portrait_builder.ainvoke(
-            {"job_data": json.dumps(card_payload, ensure_ascii=False)}
-        )
+        portrait = item.get("portrait") or {}
 
         embedded = False
         if not dry_run:

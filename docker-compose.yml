@@ -84,6 +84,9 @@ services:
       # 不能直接复用宿主的 .chrome-profile（那边是绑定的 Windows 目录）。
       COLLECT_BROWSER_CHROME_PATH: /usr/bin/chromium
       COLLECT_BROWSER_PROFILE_DIR: /app/.chrome-profile-linux
+      # 无窗口（2026-12-15）：--headless=new 的 UA 不再是 HeadlessChrome，桌面也不会弹窗。
+      # launcher 只在 headless=false（人工调试）时才生效，代码里会忽略它。
+      COLLECT_BROWSER_HEADLESS: "true"
       COLLECT_BROWSER_LAUNCHER: "xvfb-run -a"
       COLLECT_BROWSER_EXTRA_ARGS: "--no-sandbox --disable-dev-shm-usage --lang=zh-CN --accept-lang=zh-CN,zh"
     ports:

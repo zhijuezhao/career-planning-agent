@@ -44,6 +44,9 @@ class FamilyCreate(BaseModel):
     status: str = Field("draft", max_length=20)
     sample_target: int = Field(5, ge=1, le=1000)
     priority: int = Field(100, ge=0, le=10000)
+    # 1=大类，2=细分（默认）
+    level: int = Field(2, ge=1, le=2)
+    parent_id: int | None = None
 
 
 class FamilyUpdate(BaseModel):
@@ -54,6 +57,9 @@ class FamilyUpdate(BaseModel):
     priority: int | None = Field(None, ge=0, le=10000)
     is_active: bool | None = None
     notes: str | None = None
+    level: int | None = Field(None, ge=1, le=2)
+    # 显式传 null 表示移出大类（回到「未归类」）
+    parent_id: int | None = None
 
 
 class FamilyResponse(BaseModel):
@@ -68,10 +74,50 @@ class FamilyResponse(BaseModel):
     priority: int
     is_active: bool
     notes: str | None = None
+    level: int = 2
+    parent_id: int | None = None
     created_at: datetime
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class FamilyTreeNode(BaseModel):
+    """岗位树节点：大类（level=1）带 children；未归类细分挂在虚拟大类（id=null）下。"""
+
+    id: int | None = None
+    title: str
+    level: int
+    parent_id: int | None = None
+    industry_code: str
+    status: str = "approved"
+    aliases: list[str] = Field(default_factory=list)
+    sample_target: int = 5
+    priority: int = 100
+    is_active: bool = True
+    is_virtual: bool = False
+    profile_count: int = 0
+    child_count: int = 0
+    children: list["FamilyTreeNode"] = Field(default_factory=list)
+
+
+class FamilyTreeResponse(BaseModel):
+    total_families: int
+    categories: int
+    unassigned: int
+    items: list[FamilyTreeNode]
+
+
+class AutoClassifyRequest(BaseModel):
+    industry_code: str = Field(..., max_length=64)
+
+
+class AutoClassifyResponse(BaseModel):
+    created_categories: int
+    assigned: int
+    remaining: int
+    note: str = ""
+    tree: FamilyTreeResponse
 
 
 class GenerateFamiliesRequest(BaseModel):
@@ -94,10 +140,14 @@ class IndustryListResponse(BaseModel):
 
 
 __all__ = [
+    "AutoClassifyRequest",
+    "AutoClassifyResponse",
     "BulkApproveRequest",
     "FamilyCreate",
     "FamilyListResponse",
     "FamilyResponse",
+    "FamilyTreeNode",
+    "FamilyTreeResponse",
     "FamilyUpdate",
     "GenerateFamiliesRequest",
     "IndustryCreate",

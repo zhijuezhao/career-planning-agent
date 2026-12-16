@@ -22,6 +22,20 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+async def _rollback(session) -> None:
+    try:
+        await session.rollback()
+    except Exception:  # noqa: BLE001 - 回滚本身失败也要继续把状态写出去
+        logger.warning("TaskRunner rollback failed", exc_info=True)
+
+
+async def _recover(session, task_id: int, task: AgentTask) -> AgentTask:
+    """会话可能已被中途的 flush 错误污染：回滚后重新取一次任务对象再写状态。"""
+    await _rollback(session)
+    fresh = await session.get(AgentTask, task_id)
+    return fresh if fresh is not None else task
+
+
 class TaskRunner:
     """跑一个 agent_task；同一 task_key 用 PG advisory lock 防重复。"""
 
@@ -68,10 +82,14 @@ class TaskRunner:
                 task.error = None
                 logger.info("TaskRunner cancelled | task_id={} | {}", task_id, exc)
             except asyncio.TimeoutError:
+                task = await _recover(session, task_id, task)
                 task.status = "failed"
                 task.error = f"TimeoutError: 任务超过 {settings.agent_task_max_runtime_s}s"
                 logger.warning("TaskRunner timeout | task_id={}", task_id)
             except Exception as exc:  # noqa: BLE001 - 任务失败必须落库可见
+                # 步骤里 flush 过错误的会话是"污染"状态，直接写状态会再抛 PendingRollbackError，
+                # 任务就会卡在 running 直到 stale 回收（S6 采集撞唯一键时真实出现过）。
+                task = await _recover(session, task_id, task)
                 task.status = "failed"
                 task.error = f"{type(exc).__name__}: {exc}"[:2000]
                 logger.exception("TaskRunner failed | task_id={}", task_id)
@@ -89,6 +107,19 @@ class TaskRunner:
                     task.finished_at = _now()
                     await session.commit()
                     log_summary(task, task.summary_json)
+                except Exception:  # noqa: BLE001 - 收尾写库失败也要留住状态
+                    logger.exception("TaskRunner finalize failed | task_id={}", task_id)
+                    await _rollback(session)
+                    try:
+                        recovered = await session.get(AgentTask, task_id)
+                        if recovered is not None and recovered.status == "running":
+                            recovered.status = "failed"
+                            recovered.error = "收尾写库失败：详见后端日志"
+                            recovered.progress = 100
+                            recovered.finished_at = _now()
+                            await session.commit()
+                    except Exception:  # noqa: BLE001
+                        logger.exception("TaskRunner finalize recovery failed | task_id={}", task_id)
                 finally:
                     clear_cancel(task_id)
                     await release_task_lock(lock, task.task_key)

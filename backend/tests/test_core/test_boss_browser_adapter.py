@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -66,6 +67,7 @@ class FakeFacade(BrowserFacade):
         results: list[Any] | None = None,
         tab_results: list[str | None] | None = None,
         with_scroll: bool = False,
+        screenshot: Any = None,
     ):
         self.is_ready = ready
         self.results = list(results or [])
@@ -81,6 +83,7 @@ class FakeFacade(BrowserFacade):
             wait_for_load=lambda target, timeout=10: True,
             close_tab=lambda target: self._close(target),
             scroll=self._scroll if with_scroll else None,
+            screenshot=screenshot,
         )
 
     def _ready(self) -> bool:
@@ -444,6 +447,37 @@ async def test_fetch_reports_a_expired_login_instead_of_a_captcha() -> None:
 
 
 @pytest.mark.asyncio
+async def test_blocked_collect_saves_a_screenshot_next_to_the_cookie_file(tmp_path, monkeypatch) -> None:
+    """无窗口模式下"被拦"没有画面可看：必须留一张截图，否则管理员只能猜。"""
+    from types import SimpleNamespace
+
+    from app.core.job_agent.collect.adapters import boss_browser as module
+
+    cookie_file = tmp_path / ".state" / "boss_cookies.json"
+    monkeypatch.setattr(
+        module,
+        "get_settings",
+        lambda: SimpleNamespace(
+            collect_browser_cookie_file=str(cookie_file),
+            collect_browser_risk_lock_file=str(tmp_path / ".state" / "boss_risk_lock.json"),
+        ),
+    )
+    facade = FakeFacade(
+        results=[json.dumps({"risk": "captcha", "evidence": "captcha_element"})] * 2
+        + ["https://www.zhipin.com/web/geek/job"],
+        screenshot=lambda target: b"\x89PNG-fake",
+    )
+
+    with pytest.raises(SourceBlocked) as caught:
+        await _adapter(facade).fetch(_target())
+
+    shot = tmp_path / ".state" / "boss_blocked_captcha.png"
+    assert shot.is_file(), "风险截图必须落盘"
+    assert shot.read_bytes() == b"\x89PNG-fake"
+    assert str(shot.resolve()) in str(caught.value), "错误信息要告诉人去哪儿看截图"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("url", ["https://www.zhipin.com/web/user/?ka=header-login", "https://www.zhipin.com/web/user"])
 async def test_fetch_treats_every_login_page_url_as_expired_login(url: str) -> None:
     facade = FakeFacade(results=[json.dumps({"risk": "captcha", "evidence": "captcha_page"})] * 2 + [url])
@@ -453,14 +487,18 @@ async def test_fetch_treats_every_login_page_url_as_expired_login(url: str) -> N
 
 @pytest.mark.asyncio
 async def test_fetch_keeps_reporting_a_real_captcha_as_a_captcha() -> None:
-    # 页面地址不是登录页：仍按验证码处理，不得被改判成登录失效
+    # 页面地址不是登录页：仍按验证码处理，不得被改判成"需要重新登录"
+    # （尾巴里提示的"宿主机登录桥没运行"是弹窗救援的话术，不算改判）
     facade = FakeFacade(
         results=[json.dumps({"risk": "captcha", "evidence": "captcha_page"})] * 2
         + ["https://www.zhipin.com/web/geek/jobs?query=%E5%89%8D%E7%AB%AF"]
     )
     with pytest.raises(SourceBlocked, match="验证码") as caught:
         await _adapter(facade).fetch(_target())
-    assert "登录" not in str(caught.value)
+    text = str(caught.value)
+    assert "重新登录" not in text
+    assert "登录失效" not in text
+    assert "没能自动弹窗" in text
 
 
 @pytest.mark.asyncio
@@ -701,7 +739,11 @@ def _cookie_file(tmp_path, cookies: list[dict]) -> str:
 def _settings_with_cookie_file(path: str):
     from types import SimpleNamespace
 
-    return SimpleNamespace(collect_browser_cookie_file=path)
+    return SimpleNamespace(
+        collect_browser_cookie_file=path,
+        # 冷却锁跟着 cookie 文件放在同一目录，测试之间互不污染（否则一次真风控会连累后面所有用例）。
+        collect_browser_risk_lock_file=str(Path(path).with_name("boss_risk_lock.json")),
+    )
 
 
 def test_login_state_is_injected_from_the_cookie_file(tmp_path, monkeypatch) -> None:
@@ -942,3 +984,206 @@ async def test_second_task_is_rejected_while_another_holds_the_browser() -> None
         _target(task_id=other, max_pages=1)
     )
     assert len(rows) == 1
+
+
+# ── 人工救援：需要真人时弹宿主机窗口 + 处理完后接着采 + 保底 ────────────────────
+#
+# 真实故障：BOSS 弹验证码/账号异常时适配器只报错不弹窗，用户看不到可操作的窗口，任务就"卡死"了。
+# 现在的分工：登录墙 / 验证码 / 账号异常 → 弹窗等人处理 → 处理完续上登录态回原页面继续采；
+# 一个任务最多弹一次，桥没开/超时/处理完还报 → 立刻停下报清楚，不挂死也不反复撞风控。
+
+_BLOCKED_URL = "https://www.zhipin.com/web/geek/jobs?query=%E5%89%8D%E7%AB%AF"
+
+
+def _risk(kind: str) -> str:
+    return json.dumps({"risk": kind, "evidence": kind})
+
+
+@pytest.mark.asyncio
+async def test_captcha_pops_host_window_then_continues_after_verified(monkeypatch, tmp_path) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(boss_browser, "request_host_login", lambda **kw: calls.append(kw) or {"ok": True})
+    states = iter([("waiting", "验证窗口已弹出"), ("verified", "验证已通过，已导出 30 条 Cookie")])
+    monkeypatch.setattr(boss_browser, "read_window_state", lambda: next(states, ("verified", "已通过")))
+    seq = [
+        _risk("captcha"),
+        _risk("captcha"),
+        _BLOCKED_URL,  # _is_login_page 取当前地址
+        _BLOCKED_URL,  # _try_human_rescue 取当前地址带去给窗口
+        json.dumps({"risk": None}),  # 处理完回到原页面复查：干净了
+        json.dumps([LIST_ITEM]),  # 接着读列表
+        json.dumps({"risk": None}),
+        json.dumps(DETAIL),
+    ]
+    facade = FakeFacade(results=seq)
+
+    rows = await _adapter(facade, quota=_quota(tmp_path, 10)).fetch(_target(max_pages=1))
+
+    assert len(rows) == 1, "验证码处理完之后要接着把列表采完，而不是整个任务废掉"
+    assert calls == [{"reason": "captcha", "url": _BLOCKED_URL}], "弹窗要说明是验证码，并带上出问题的页面"
+    assert any(a[0] == "navigate" and a[1][1] == _BLOCKED_URL for a in facade.actions), "处理完要回到原页面"
+    assert sorted(facade.opened_tabs()) == sorted(a for kind, a in facade.actions if kind == "close_tab")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [("login_required", "login"), ("account_risk", "account_risk")],
+)
+async def test_other_human_risks_pop_the_window_with_their_own_reason(kind: str, reason: str, monkeypatch) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        boss_browser,
+        "request_host_login",
+        lambda **kw: calls.append(kw) or {"ok": False, "hint": "桥没开"},
+    )
+    facade = FakeFacade(results=[_risk(kind), _risk(kind), _BLOCKED_URL, _BLOCKED_URL])
+
+    with pytest.raises(SourceBlocked) as caught:
+        await _adapter(facade).fetch(_target())
+
+    assert calls == [{"reason": reason, "url": _BLOCKED_URL}]
+    assert "没能自动弹窗" in str(caught.value) and "桥没开" in str(caught.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["rate_limit", "blocked"])
+async def test_non_human_risk_never_pops_the_window(kind: str, monkeypatch) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(boss_browser, "request_host_login", lambda **kw: calls.append(kw) or {"ok": True})
+    facade = FakeFacade(results=[_risk(kind), _risk(kind), _BLOCKED_URL])
+
+    with pytest.raises(SourceBlocked):
+        await _adapter(facade).fetch(_target())
+
+    assert calls == [], "访问频繁/被拦截不是真人点两下能解决的，弹窗只会让人白等"
+
+
+@pytest.mark.asyncio
+async def test_human_window_is_opened_at_most_once_per_task(monkeypatch, tmp_path) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(boss_browser, "request_host_login", lambda **kw: calls.append(kw) or {"ok": True})
+    monkeypatch.setattr(boss_browser, "read_window_state", lambda: ("verified", "验证已通过"))
+    seq = [
+        _risk("captcha"),
+        _risk("captcha"),  # 列表页撞验证码 → 弹窗
+        _BLOCKED_URL,
+        _BLOCKED_URL,
+        json.dumps({"risk": None}),  # 处理完复查
+        json.dumps([LIST_ITEM]),
+        _risk("captcha"),
+        _risk("captcha"),  # 刚过完又弹 → 不许再弹第二次
+        "https://www.zhipin.com/web/geek/job_detail/abc123.html",
+    ]
+    facade = FakeFacade(results=seq)
+
+    with pytest.raises(SourceBlocked, match="已经弹过一次") as caught:
+        await _adapter(facade, quota=_quota(tmp_path, 10)).fetch(_target(max_pages=1))
+
+    assert len(calls) == 1, "一个任务只弹一次窗，刚验证完又撞风控说明该停下来歇会儿"
+    assert "已经弹过一次" in str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_waiting_too_long_gives_up_instead_of_hanging(tmp_path, monkeypatch) -> None:
+    from app.config import get_settings
+
+    monkeypatch.setattr(boss_browser, "request_host_login", lambda **kw: {"ok": True})
+    monkeypatch.setattr(boss_browser, "read_window_state", lambda: ("waiting", "验证窗口已弹出"))
+    monkeypatch.setattr(
+        boss_browser,
+        "get_settings",
+        lambda: get_settings().model_copy(
+            update={
+                "collect_browser_risk_lock_file": str(tmp_path / "boss_risk_lock.json"),
+                "collect_browser_human_wait_s": 10,
+            }
+        ),
+    )
+    facade = FakeFacade(results=[_risk("captcha"), _risk("captcha"), _BLOCKED_URL, _BLOCKED_URL])
+
+    with pytest.raises(SourceBlocked, match="等了 10 秒") as caught:
+        await _adapter(facade).fetch(_target())
+
+    assert "还没检测到处理完成" in str(caught.value), "等超时要明说，别让用户以为还在等"
+    assert facade.delays.count(2.0) >= 5, "轮询间隔 2 秒，10 秒预算最多问 5 次就该收手"
+
+
+@pytest.mark.asyncio
+async def test_window_error_is_reported_without_waiting_further(monkeypatch) -> None:
+    monkeypatch.setattr(boss_browser, "request_host_login", lambda **kw: {"ok": True})
+    monkeypatch.setattr(boss_browser, "read_window_state", lambda: ("error", "等待你完成验证超时，窗口已关闭"))
+    facade = FakeFacade(results=[_risk("account_risk"), _risk("account_risk"), _BLOCKED_URL, _BLOCKED_URL])
+
+    with pytest.raises(SourceBlocked, match="弹窗已结束但没处理成功") as caught:
+        await _adapter(facade).fetch(_target())
+
+    assert "等待你完成验证超时" in str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_rescue_reports_when_page_still_blocked_after_human_handled(monkeypatch, tmp_path) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(boss_browser, "request_host_login", lambda **kw: calls.append(kw) or {"ok": True})
+    monkeypatch.setattr(boss_browser, "read_window_state", lambda: ("verified", "验证已通过"))
+    seq = [
+        _risk("captcha"),
+        _risk("captcha"),
+        _BLOCKED_URL,
+        _BLOCKED_URL,
+        _risk("captcha"),  # 回来复查：还在报
+    ]
+    facade = FakeFacade(results=seq, screenshot=lambda tab: None)
+
+    with pytest.raises(SourceBlocked, match="仍在报") as caught:
+        await _adapter(facade, quota=_quota(tmp_path, 10)).fetch(_target())
+
+    assert len(calls) == 1
+    assert "你已在弹窗里处理过" in str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_collect_stops_when_target_time_budget_is_used_up(monkeypatch, tmp_path) -> None:
+    from app.config import get_settings
+
+    monkeypatch.setattr(
+        boss_browser,
+        "get_settings",
+        lambda: get_settings().model_copy(
+            update={
+                "collect_browser_risk_lock_file": str(tmp_path / "boss_risk_lock.json"),
+                "collect_browser_target_time_budget_s": 600,
+            }
+        ),
+    )
+    ticks = iter([0.0] + [200.0 * i for i in range(1, 200)])
+    monkeypatch.setattr(boss_browser.time, "monotonic", lambda: next(ticks, 9999.0))
+    items = [{**LIST_ITEM, "url": f"/job_detail/t{i}.html"} for i in range(3)]
+    facade = FakeFacade(results=_ok_sequence(items, second_page=False))
+    adapter = _adapter(facade, quota=_quota(tmp_path, 10))
+
+    rows = await adapter.fetch(_target(max_pages=1))
+
+    assert len(rows) < 3, "时间预算到点要提前收手，不能为了几条岗位一直挂着"
+    assert adapter.stop_reason and "时间预算" in adapter.stop_reason
+    assert sorted(facade.opened_tabs()) == sorted(a for kind, a in facade.actions if kind == "close_tab")
+
+
+@pytest.mark.asyncio
+async def test_collect_stops_after_consecutive_detail_parse_misses(tmp_path) -> None:
+    items = [{**LIST_ITEM, "url": f"/job_detail/m{i}.html"} for i in range(5)]
+    seq: list[Any] = [json.dumps({"risk": None}), json.dumps(items)]
+    for _ in items:
+        seq += [json.dumps({"risk": None}), json.dumps({})]  # 详情页解析不出有效字段
+    facade = FakeFacade(results=seq)
+    adapter = _adapter(facade, quota=_quota(tmp_path, 10))
+
+    rows = await adapter.fetch(_target(max_pages=1))
+
+    assert rows == []
+    assert adapter.stop_reason and "连续 3 条" in adapter.stop_reason, (
+        "连续解析失败要停手，不能把 max_items 个详情全翻完"
+    )
+    detail_opens = [a for a in facade.actions if a[0] == "new_tab" and "job_detail" in str(a[1])]
+    detail_navs = [a for a in facade.actions if a[0] == "navigate" and "job_detail" in str(a[1])]
+    assert len(detail_opens) + len(detail_navs) == 3, "失败到阈值就停，后面的详情页不再打开"

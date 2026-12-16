@@ -1,0 +1,421 @@
+"""岗位二级树（2026-12-16）：大类 › 细分的树形汇总与自动归类。
+
+数据口径：
+- 树本身存在 `job_families`：`level=1` 是大类（前端开发），`level=2` 是细分（Web前端）；
+  细分用 `parent_id` 挂到大类下。存量平铺岗位族是 `level=2, parent_id=None`，
+  在树里归到虚拟的「未归类」文件夹，**不会丢**。
+- 采集只认 `level=2` 的细分族；大类不参与采集，只用于归拢与后续汇总画像。
+- 画像计数：优先按 `job_profiles.family_id`，存量（family_id 为空）按岗位名 + 别名
+  归一化后匹配 `title_key`。
+
+不伪造原则：
+- 自动归类调用模型失败时抛 `FamilyClassifyError`，由接口给出可读错误；
+  不做"猜一个分类硬挂上去"的假归类，未归类的仍然留在「未归类」里。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Iterable
+
+from loguru import logger
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.dedup_keys import normalise_title
+from app.domain.models.collect import JobFamily
+from app.domain.models.job import JobProfile
+
+UNASSIGNED_TITLE = "未归类"
+LEVEL_CATEGORY = 1
+LEVEL_SPECIALTY = 2
+
+
+class FamilyClassifyError(RuntimeError):
+    """模型不可用 / 输出不可解析；绝不伪造归类结果。"""
+
+
+def _row_get(row: Any, key: str, default: Any = None) -> Any:
+    if isinstance(row, dict):
+        return row.get(key, default)
+    return getattr(row, key, default)
+
+
+def _profile_count_for(
+    family: Any,
+    counts_by_family: dict[int, int],
+    counts_by_key: dict[str, int],
+) -> int:
+    fid = _row_get(family, "id")
+    if fid in counts_by_family and counts_by_family[fid] > 0:
+        return counts_by_family[fid]
+    keys: set[str] = set()
+    title_key = _row_get(family, "title_key")
+    if title_key:
+        keys.add(str(title_key))
+    for alias in _row_get(family, "aliases") or []:
+        if str(alias).strip():
+            keys.add(normalise_title(str(alias)))
+    return sum(counts_by_key.get(k, 0) for k in keys)
+
+
+def build_family_tree(
+    families: Iterable[Any],
+    *,
+    counts_by_family: dict[int, int] | None = None,
+    counts_by_key: dict[str, int] | None = None,
+    industry_code: str | None = None,
+) -> list[dict[str, Any]]:
+    """纯函数：岗位族列表 → 树（大类节点带 children；孤儿/未挂的进「未归类」）。"""
+    counts_by_family = counts_by_family or {}
+    counts_by_key = counts_by_key or {}
+    rows = list(families)
+    categories = [r for r in rows if int(_row_get(r, "level", LEVEL_SPECIALTY) or LEVEL_SPECIALTY) == LEVEL_CATEGORY]
+    category_ids = {_row_get(r, "id") for r in categories}
+
+    def specialty_node(row: Any) -> dict[str, Any]:
+        return {
+            "id": _row_get(row, "id"),
+            "title": str(_row_get(row, "title") or ""),
+            "level": LEVEL_SPECIALTY,
+            "parent_id": _row_get(row, "parent_id"),
+            "industry_code": str(_row_get(row, "industry_code") or industry_code or ""),
+            "status": str(_row_get(row, "status") or "draft"),
+            "aliases": list(_row_get(row, "aliases") or []),
+            "sample_target": int(_row_get(row, "sample_target", 5) or 5),
+            "priority": int(_row_get(row, "priority", 100) or 100),
+            "is_active": bool(_row_get(row, "is_active", True)),
+            "is_virtual": False,
+            "profile_count": _profile_count_for(row, counts_by_family, counts_by_key),
+            "child_count": 0,
+            "children": [],
+        }
+
+    children_by_parent: dict[int, list[Any]] = {}
+    unassigned_rows: list[Any] = []
+    for row in rows:
+        level = int(_row_get(row, "level", LEVEL_SPECIALTY) or LEVEL_SPECIALTY)
+        if level == LEVEL_CATEGORY:
+            continue
+        parent_id = _row_get(row, "parent_id")
+        if parent_id in category_ids:
+            children_by_parent.setdefault(parent_id, []).append(row)
+        else:
+            unassigned_rows.append(row)
+
+    def sort_key(row: Any) -> tuple[int, int]:
+        return (int(_row_get(row, "priority", 100) or 100), int(_row_get(row, "id", 0) or 0))
+
+    nodes: list[dict[str, Any]] = []
+    for cat in sorted(categories, key=sort_key):
+        kids = [specialty_node(r) for r in sorted(children_by_parent.get(_row_get(cat, "id"), []), key=sort_key)]
+        nodes.append(
+            {
+                "id": _row_get(cat, "id"),
+                "title": str(_row_get(cat, "title") or ""),
+                "level": LEVEL_CATEGORY,
+                "parent_id": None,
+                "industry_code": str(_row_get(cat, "industry_code") or industry_code or ""),
+                "status": str(_row_get(cat, "status") or "approved"),
+                "aliases": list(_row_get(cat, "aliases") or []),
+                "sample_target": int(_row_get(cat, "sample_target", 5) or 5),
+                "priority": int(_row_get(cat, "priority", 100) or 100),
+                "is_active": bool(_row_get(cat, "is_active", True)),
+                "is_virtual": False,
+                "profile_count": 0,
+                "child_count": len(kids),
+                "children": kids,
+            }
+        )
+
+    if unassigned_rows:
+        kids = [specialty_node(r) for r in sorted(unassigned_rows, key=sort_key)]
+        nodes.append(
+            {
+                "id": None,
+                "title": UNASSIGNED_TITLE,
+                "level": LEVEL_CATEGORY,
+                "parent_id": None,
+                "industry_code": str(industry_code or (kids[0]["industry_code"] if kids else "")),
+                "status": "approved",
+                "aliases": [],
+                "sample_target": 5,
+                "priority": 10_000,
+                "is_active": True,
+                "is_virtual": True,
+                "profile_count": 0,
+                "child_count": len(kids),
+                "children": kids,
+            }
+        )
+    return nodes
+
+
+async def _load_profile_counts(
+    session: AsyncSession, industry_code: str
+) -> tuple[dict[int, int], dict[str, int]]:
+    rows = (
+        await session.execute(
+            select(JobProfile.family_id, JobProfile.title_key).where(
+                JobProfile.node_type != "category"
+            )
+        )
+    ).all()
+    by_family: dict[int, int] = {}
+    by_key: dict[str, int] = {}
+    for family_id, title_key in rows:
+        if family_id is not None:
+            by_family[family_id] = by_family.get(family_id, 0) + 1
+        if title_key:
+            by_key[str(title_key)] = by_key.get(str(title_key), 0) + 1
+    return by_family, by_key
+
+
+async def family_tree(session: AsyncSession, industry_code: str) -> dict[str, Any]:
+    """某行业的岗位树（含所有状态；停用/草案在节点字段里标明）。"""
+    families = list(
+        (
+            await session.execute(
+                select(JobFamily)
+                .where(JobFamily.industry_code == industry_code)
+                .order_by(JobFamily.priority, JobFamily.id)
+            )
+        ).scalars()
+    )
+    by_family, by_key = await _load_profile_counts(session, industry_code)
+    nodes = build_family_tree(
+        families,
+        counts_by_family=by_family,
+        counts_by_key=by_key,
+        industry_code=industry_code,
+    )
+    unassigned = sum(node["child_count"] for node in nodes if node["is_virtual"])
+    categories = sum(1 for node in nodes if not node["is_virtual"])
+    return {
+        "total_families": sum(
+            1 for f in families if int(f.level or LEVEL_SPECIALTY) == LEVEL_SPECIALTY
+        ),
+        "categories": categories,
+        "unassigned": unassigned,
+        "items": nodes,
+    }
+
+
+async def set_family_parent(
+    session: AsyncSession, family_id: int, parent_id: int | None
+) -> JobFamily:
+    """把细分族挂到某大类下；`parent_id=None` 表示移出大类（回到未归类）。"""
+    row = await session.get(JobFamily, family_id)
+    if row is None:
+        raise ValueError("岗位族不存在")
+    if parent_id is None:
+        row.parent_id = None
+        await session.flush()
+        return row
+    if parent_id == row.id:
+        raise ValueError("不能把岗位族挂到自己下面")
+    parent = await session.get(JobFamily, parent_id)
+    if parent is None:
+        raise ValueError("目标大类不存在")
+    if int(parent.level or LEVEL_SPECIALTY) != LEVEL_CATEGORY:
+        raise ValueError("只能挂到「大类」下面")
+    if parent.industry_code != row.industry_code:
+        raise ValueError("跨行业的岗位族不能挂在一起")
+    if int(row.level or LEVEL_SPECIALTY) == LEVEL_CATEGORY:
+        raise ValueError("大类不能再挂到大类下面")
+    row.parent_id = parent_id
+    await session.flush()
+    return row
+
+
+def _extract_json(text: str) -> dict:
+    cleaned = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.MULTILINE).strip()
+    match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+    return json.loads(match.group(0) if match else cleaned)
+
+
+def _classify_prompt(industry_name: str, titles: list[str]) -> str:
+    lines = "\n".join(f"- {t}" for t in titles)
+    return (
+        "你是招聘岗位分类助手。"
+        f"行业：{industry_name or '综合'}。\n"
+        "下面是该行业现有的细分岗位族（每个都是一个具体岗位名），请把它们归到 2-8 个「岗位大类」下"
+        "（例如前端开发、后端开发、测试、运维、产品、设计、运营、销售……一类）。\n"
+        f"{lines}\n"
+        "要求：\n"
+        "1. 每个大类给一个简短中文名（2-10 字）和常见别名；\n"
+        "2. members 只能从上面的岗位名里原样挑选，不要造新岗位名，不要漏掉也不要把同一个岗位放进两个大类；\n"
+        "3. 只输出 JSON："
+        '{"categories":[{"title":"大类名","aliases":["别名"],"members":["岗位名"]}]}'
+    )
+
+
+def _unique_category_title(title: str, taken_keys: set[str]) -> tuple[str, str] | None:
+    """大类名不能和同行业已有岗位族（含细分）重名（唯一约束是 industry_code+title_key）。
+
+    重名时给大类换个后缀（技术研发 → 技术研发大类），**不覆盖/不改名任何细分岗位族**；
+    都冲突就返回 None，让这组留在「未归类」。
+    """
+    for suffix in ("", "大类", "方向", "类"):
+        candidate = f"{title}{suffix}"
+        key = normalise_title(candidate)
+        if key not in taken_keys:
+            return candidate, key
+    return None
+
+
+async def auto_classify(session: AsyncSession, industry_code: str) -> dict[str, Any]:
+    """让模型把「未归类」的细分岗位族归到新建/已有大类下；失败显式报错，不伪造。"""
+    from app.domain.models.collect import IndustryTaxonomy
+
+    industry = (
+        await session.execute(
+            select(IndustryTaxonomy).where(IndustryTaxonomy.code == industry_code)
+        )
+    ).scalar_one_or_none()
+    if industry is None:
+        raise ValueError("行业不存在")
+
+    families = list(
+        (
+            await session.execute(
+                select(JobFamily).where(
+                    JobFamily.industry_code == industry_code,
+                    JobFamily.is_active.is_(True),
+                )
+            )
+        ).scalars()
+    )
+    pending = [
+        f
+        for f in families
+        if int(f.level or LEVEL_SPECIALTY) == LEVEL_SPECIALTY and f.parent_id is None
+    ]
+    if not pending:
+        tree = await family_tree(session, industry_code)
+        return {
+            "created_categories": 0,
+            "assigned": 0,
+            "remaining": 0,
+            "note": "没有未归类的细分岗位族",
+            "tree": tree,
+        }
+
+    by_key: dict[str, JobFamily] = {}
+    for f in pending:
+        by_key.setdefault(f.title_key, f)
+    titles = [f.title for f in pending]
+
+    try:
+        from app.core.llm.gateway import get_llm_gateway
+
+        response = await get_llm_gateway().ainvoke(
+            [{"role": "user", "content": _classify_prompt(industry.name, titles)}]
+        )
+        content = response.content if isinstance(response.content, str) else str(response.content)
+        payload = _extract_json(content)
+        categories = payload.get("categories") or []
+    except Exception as exc:  # noqa: BLE001 - 模型不可用不能伪造归类
+        logger.warning(
+            "Auto classify families failed | industry={} | error={}", industry_code, exc
+        )
+        raise FamilyClassifyError(f"模型不可用（{type(exc).__name__}），岗位族保持未归类，可手动挂到大类") from exc
+
+    existing_categories = {
+        f.title_key: f
+        for f in families
+        if int(f.level or LEVEL_SPECIALTY) == LEVEL_CATEGORY
+    }
+    # 唯一约束 (industry_code, title_key) 跨层级共享：大类名不能撞到已有细分岗位族
+    taken_keys: set[str] = {f.title_key for f in families}
+    created_categories = 0
+    assigned = 0
+    used_keys: set[str] = set()
+
+    for item in categories:
+        if not isinstance(item, dict):
+            continue
+        cat_title = str(item.get("title") or "").strip()
+        if not cat_title:
+            continue
+        members_raw = [str(m).strip() for m in (item.get("members") or []) if str(m).strip()]
+        members = []
+        for m in members_raw:
+            key = normalise_title(m)
+            row = by_key.get(key)
+            if row is None or key in used_keys:
+                continue
+            used_keys.add(key)
+            members.append(row)
+        if not members:
+            continue
+
+        cat_key = normalise_title(cat_title)
+        cat_row = existing_categories.get(cat_key)
+        if cat_row is None:
+            if cat_key in taken_keys:
+                renamed = _unique_category_title(cat_title, taken_keys)
+                if renamed is None:
+                    logger.warning(
+                        "Auto classify skipped colliding category | industry={} | title={}",
+                        industry_code,
+                        cat_title,
+                    )
+                    continue
+                cat_title, cat_key = renamed
+            cat_row = JobFamily(
+                industry_code=industry_code,
+                title=cat_title,
+                title_key=cat_key,
+                aliases=[str(a).strip() for a in (item.get("aliases") or []) if str(a).strip()],
+                source="llm",
+                status="approved",
+                level=LEVEL_CATEGORY,
+                parent_id=None,
+                sample_target=5,
+                priority=100,
+                is_active=True,
+            )
+            session.add(cat_row)
+            await session.flush()
+            existing_categories[cat_key] = cat_row
+            taken_keys.add(cat_key)
+            created_categories += 1
+
+        for child in members:
+            if child.parent_id is None:
+                child.parent_id = cat_row.id
+                assigned += 1
+    await session.flush()
+
+    tree = await family_tree(session, industry_code)
+    remaining = sum(
+        count
+        for node in tree["items"]
+        if node["is_virtual"]
+        for count in [node["child_count"]]
+    )
+    note = f"新建 {created_categories} 个大类，归类 {assigned} 个岗位族"
+    if remaining:
+        note += f"，还有 {remaining} 个未归类"
+    return {
+        "created_categories": created_categories,
+        "assigned": assigned,
+        "remaining": remaining,
+        "note": note,
+        "tree": tree,
+    }
+
+
+__all__ = [
+    "FamilyClassifyError",
+    "LEVEL_CATEGORY",
+    "LEVEL_SPECIALTY",
+    "UNASSIGNED_TITLE",
+    "_unique_category_title",
+    "auto_classify",
+    "build_family_tree",
+    "family_tree",
+    "set_family_parent",
+]

@@ -13,6 +13,8 @@ Write-Host 'CareerAgent one-click stop' -ForegroundColor Cyan
 # 采集 sidecar：只停本项目启动的 bridge / BossHunter / 调试 Chrome，不动日常浏览器
 $sidecar = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
     $_.CommandLine -like '*automation_bridge.py*' -or
+    $_.CommandLine -like '*login_bridge.py*' -or
+    $_.CommandLine -like '*boss_login_window.py*' -or
     $_.CommandLine -like '*BossHunter*bosshunter*web*' -or
     ($_.CommandLine -like '*remote-debugging-port=9222*' -and $_.CommandLine -like '*BossHunter*chrome-profile*')
 }

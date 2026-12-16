@@ -202,6 +202,10 @@ class Settings(BaseSettings):
         "zhaopin.com,www.zhaopin.com,fe-api.zhaopin.com"
     )
     collect_min_description_chars: int = 40
+    collect_title_max_chars: int = 60
+    # 一个采集任务的总时间预算（秒）。多目标叠加时防止跑到天亮；
+    # 用尽即停并记录 stop_reason，已采到的样本照常入库。
+    collect_task_time_budget_s: int = 900
     collect_quality_mode: str = "rule"
     # ── 浏览器采集（boss_browser，2026-12-09，S3）─────────────────────────────
     # 只在开发机/宿主机运行：采集开始时按需拉起一个带调试端口的 Chrome，结束后关闭。
@@ -219,9 +223,58 @@ class Settings(BaseSettings):
     #   launcher 留空表示用 headless 模式，不需要虚拟显示器（要 headful 时填 "xvfb-run -a"）。
     collect_browser_extra_args: str = ""  # 空格分隔，如 "--no-sandbox --disable-dev-shm-usage --headless=new"
     collect_browser_launcher: str = ""  # 空格分隔的启动前缀，如 "xvfb-run -a"
+    # 无窗口模式（2026-12-15 用户要求）：默认 headless，采集/登录都不在桌面上弹出 Chrome。
+    # 关掉（false）才会出现可见窗口——除非要人工调试，否则不要关。
+    collect_browser_headless: bool = True
     # 登录态文件：BOSS 的登录 Cookie 是**会话 Cookie**，浏览器一退出就丢，
     # 所以不能"导入一次就完事"，而是每次任务开始时按这个文件注入（见 S4.4）。
     collect_browser_cookie_file: str = "./.state/boss_cookies.json"
+    # 宿主机登录桥（2026-12-15）：容器里弹不出可见窗口，登录窗口必须由宿主机进程拉起。
+    # 桥的默认端口 8766，见 `backend/scripts/login_bridge.py`；容器经 host.docker.internal 访问。
+    collect_browser_bridge_url: str = "http://host.docker.internal:8766"
+    # 采集撞上登录墙/验证码/账号异常时自动叫桥弹窗（不然要人先点按钮）。关掉就只报错不弹窗。
+    collect_browser_auto_login: bool = True
+    # 弹窗后最多等你处理多久（秒）；超时就不等了，停任务报错，不挂死也不无限重试。
+    collect_browser_human_wait_s: int = 300
+    # 单个采集目标（关键词+城市）的总时间预算（秒）；到点带着已抓到的数据提前收手。
+    collect_browser_target_time_budget_s: int = 600
+    # 风控冷却锁（2026-12-15，借鉴 BossHunter platform_safety）：撞到验证码/拦截/频率限制后
+    # 写一个带到期时间的锁文件，冷却期内新的采集任务直接退出，不去反复撞同一个风控。
+    collect_browser_risk_lock_file: str = "./.state/boss_risk_lock.json"
+    collect_browser_risk_cooldown_min: int = 10
+    collect_browser_risk_cooldown_max: int = 25
+    # ── 审批入库的边界（2026-12-15）────────────────────────────────────────────
+    # 一批 200 条一次性送进管线 = 200 次 LLM 调用塞进一个事务，失败整批回滚。
+    # 拆成小批：每批落一次库，失败只影响这一批。
+    collect_review_batch_size: int = 25
+    # 审批入库作业硬超时（秒）：LLM 卡住时不能一直占着"单飞"名额（否则后面所有审批都被挡）。
+    # 到点取消并回滚，样本仍是待审状态，可重点通过。
+    review_job_timeout_s: int = 1800
+    # 抽取阶段的并发上限：串行 24 条要 2~3 分钟，并发 3 能压到 1/3，又不至于被平台限流。
+    import_extract_concurrency: int = 3
+    # 岗位聚合（每组 2 次 LLM）的并发上限与单次调用超时：
+    # 以前 19 组串行要 290~350 秒；并发后落库仍串行，但等待时间大幅缩短。
+    aggregate_concurrency: int = 3
+    aggregate_llm_timeout_s: int = 120
+    # 一个岗位组至少要几条真实招聘才生成画像（2026-12-16 用户从 10 降到 5）。
+    # 低于这个数的组不生成空壳画像，样本留在 `job_raw_data` 里等下次补齐。
+    aggregate_min_postings: int = 5
+    # ── 配额补采：不够就回头补（2026-12-16 用户要求「自动凑够五条，不要空着」）──
+    # 采完一轮算一次缺口，差几条就再按这个岗位名去采几条，直到凑满或触到下面的上限。
+    collect_quota_fill_enabled: bool = True
+    # 最多补几轮。补不到就带着明细停手（`stop_reason`），下次采集继续累，
+    # 绝不能因为凑不满而无限循环 —— Boss 一直翻同一个关键词＝人工审核眼里就是异常流量。
+    collect_quota_max_rounds: int = 3
+    # 一轮里单个岗位组最多再要几条（= 阈值本身；多要的部分会被闸门/去重损耗掉）
+    collect_quota_max_per_group: int = 5
+    # 一轮最多补几个岗位组：全局缺口可能有几十个，一次全补会炸掉当天额度。
+    collect_quota_max_targets: int = 8
+    # 要 N 条就按 N×这个系数去抓：闸门会拒掉一部分、平台返回里也有重复。
+    collect_quota_target_multiplier: int = 3
+    # 人工审核通过后仍差条的组，自动再建一条补采任务（差几条补几条）。
+    # 最多连补这么多层（原任务 depth=0 → 补采 1 → 补采 2 就停），
+    # 防止"平台就是采不满"时无限建任务。0 = 不自动补，只提示缺口。
+    collect_quota_followup_max_depth: int = 2
     industry_report_min_samples: int = 10
     # 登录态只从环境变量读取；不落库、不写日志、不自动续期。
     boss_cookie: str = ""

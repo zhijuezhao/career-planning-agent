@@ -39,7 +39,8 @@ async def list_sources(current_user: User = Depends(require_admin)):
                 "name": name,
                 "label": SOURCE_LABELS.get(name, name),
                 "requires_browser": name == "boss_browser",
-                "requires_login": name == "boss_browser",
+                # 接口型 BOSS 也吃同一份登录态（登录窗口导出的 Cookie 文件）
+                "requires_login": name in {"boss_browser", "boss"},
             }
             for name in available_sources()
         ]

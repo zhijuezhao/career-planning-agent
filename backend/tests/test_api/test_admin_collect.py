@@ -104,3 +104,53 @@ def test_generate_families_without_llm_is_visible(
 
 def test_collect_requires_admin(client: TestClient):
     assert client.get("/api/v1/admin/collect/industries").status_code == 401
+
+
+def test_pending_review_counts_staged_rows(client: TestClient, admin_token: str):
+    """待审队列按 staged 行统计：失败任务遗留的样本也必须被看见（2026-12-15 bug）。"""
+    from app.domain.models.agent_task import AgentTask
+    from app.domain.models.collect import CollectStaging
+
+    task_key = f"pending-review-{_TS}"
+
+    async def _seed() -> int:
+        async with test_session_factory() as session:
+            task = AgentTask(task_key=task_key, task_type="job_collect", status="failed", input={})
+            session.add(task)
+            await session.flush()
+            for index in range(2):
+                session.add(
+                    CollectStaging(
+                        task_id=task.id,
+                        source_url=f"https://example.com/pending-{_TS}-{index}",
+                        title="前端开发工程师",
+                        status="staged",
+                    )
+                )
+            session.add(
+                CollectStaging(
+                    task_id=task.id,
+                    source_url=f"https://example.com/pending-{_TS}-rejected",
+                    title="销售顾问",
+                    status="rejected",
+                )
+            )
+            await session.commit()
+            return task.id
+
+    async def _cleanup_task(task_id: int) -> None:
+        async with test_session_factory() as session:
+            await session.execute(delete(CollectStaging).where(CollectStaging.task_id == task_id))
+            await session.execute(delete(AgentTask).where(AgentTask.id == task_id))
+            await session.commit()
+
+    task_id = asyncio.run(_seed())
+    try:
+        resp = client.get("/api/v1/admin/collect/staging/pending", headers=_auth(admin_token))
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        entry = next(item for item in data["tasks"] if item["task_id"] == task_id)
+        assert entry["count"] == 2  # rejected 不算待审
+        assert entry["status"] == "failed"
+    finally:
+        asyncio.run(_cleanup_task(task_id))

@@ -1,23 +1,37 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Document, Folder, FolderOpened } from '@element-plus/icons-vue'
 import {
+  autoClassifyFamilies,
   bulkApproveFamilies,
   createFamily,
   createIndustry,
   deleteFamily,
   deleteIndustry,
   generateFamilies,
+  getFamilyTree,
   listFamilies,
   listIndustries,
+  updateFamily,
   updateIndustry,
+  type FamilyTreeNode,
   type Industry,
   type JobFamily,
 } from '@/api/industry'
 
+interface TreeViewNode extends FamilyTreeNode {
+  node_key: string
+  children: TreeViewNode[]
+}
+
 const industries = ref<Industry[]>([])
 const props = defineProps<{ embedded?: boolean }>()
 const families = ref<JobFamily[]>([])
+const treeItems = ref<FamilyTreeNode[]>([])
+/** 结构树（大类 › 细分，文件夹可展开）/ 列表（草案批量通过） */
+const viewMode = ref<'tree' | 'list'>('tree')
+const classifying = ref(false)
 const currentCode = ref('')
 const selected = ref<JobFamily[]>([])
 const loading = ref(false)
@@ -25,7 +39,27 @@ const generating = ref(false)
 const industryDialog = ref(false)
 const familyDialog = ref(false)
 const industryForm = ref({ code: '', name: '' })
-const familyForm = ref({ title: '' })
+const familyForm = ref({ title: '', level: 2 })
+
+/** el-tree 需要唯一 key：真实节点 `l{level}-{id}`，虚拟「未归类」用固定 key */
+function toViewNodes(nodes: FamilyTreeNode[]): TreeViewNode[] {
+  return nodes.map((node) => ({
+    ...node,
+    node_key: node.is_virtual ? '__unassigned__' : `l${node.level}-${node.id ?? node.title}`,
+    children: toViewNodes(node.children || []),
+  }))
+}
+
+const treeData = computed(() => toViewNodes(treeItems.value))
+const categoryOptions = computed(() =>
+  treeItems.value.filter((n) => !n.is_virtual && n.level === 1 && n.id !== null),
+)
+const treeSummary = computed(() => {
+  const cats = categoryOptions.value.length
+  const unassigned = treeItems.value.find((n) => n.is_virtual)?.child_count ?? 0
+  const total = treeItems.value.reduce((sum, n) => sum + (n.children?.length ?? 0), 0)
+  return { cats, unassigned, total }
+})
 
 const currentIndustry = computed(() =>
   industries.value.find((item) => item.code === currentCode.value),
@@ -45,14 +79,49 @@ async function loadIndustries() {
 async function loadFamilies() {
   if (!currentCode.value) {
     families.value = []
+    treeItems.value = []
     return
   }
   loading.value = true
   try {
-    const data = await listFamilies({ industry_code: currentCode.value })
-    families.value = data.items
+    const [listRes, treeRes] = await Promise.all([
+      listFamilies({ industry_code: currentCode.value }),
+      getFamilyTree(currentCode.value),
+    ])
+    families.value = listRes.items
+    treeItems.value = treeRes.items
   } finally {
     loading.value = false
+  }
+}
+
+/** 把细分岗位族挂到某个大类（parentId 传 null = 移出大类，回到未归类） */
+async function moveFamilyToCategory(node: FamilyTreeNode, parentId: number | null) {
+  if (node.id === null || node.is_virtual) return
+  try {
+    await updateFamily(node.id, { parent_id: parentId })
+    ElMessage.success(parentId === null ? `「${node.title}」已移出大类` : `「${node.title}」已归入大类`)
+    await loadFamilies()
+  } catch (err) {
+    const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    if (detail) ElMessage.error(detail)
+  }
+}
+
+/** AI 自动把未归类岗位族归到大类下（模型不可用时后端 503 + 可读提示，不伪造） */
+async function doAutoClassify() {
+  if (!currentCode.value) return
+  classifying.value = true
+  try {
+    const res = await autoClassifyFamilies(currentCode.value)
+    treeItems.value = res.tree.items
+    ElMessage.success(res.note || '归类完成')
+    await loadFamilies()
+  } catch (err) {
+    const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    ElMessage.warning(detail || '自动归类失败，岗位族仍然留在「未归类」，可以手动归入大类')
+  } finally {
+    classifying.value = false
   }
 }
 
@@ -68,6 +137,7 @@ async function refresh() {
       : '连不上后端，行业字典暂时读不到。'
     industries.value = []
     families.value = []
+    treeItems.value = []
   }
 }
 
@@ -92,6 +162,7 @@ async function submitFamily() {
   await createFamily({
     industry_code: currentCode.value,
     title: familyForm.value.title.trim(),
+    level: familyForm.value.level,
   })
   familyDialog.value = false
   familyForm.value.title = ''
@@ -200,15 +271,38 @@ onMounted(refresh)
       <el-card class="family-panel" shadow="never">
         <template #header>
           <div class="panel-head">
-            <span class="panel-title">{{ currentIndustry?.name || '请选择行业' }}</span>
+            <span class="panel-title">
+              {{ currentIndustry?.name || '请选择行业' }}
+              <span v-if="viewMode === 'tree' && currentCode" class="tree-sum">
+                大类 {{ treeSummary.cats }} · 细分 {{ treeSummary.total }}
+                <template v-if="treeSummary.unassigned"> · 未归类 {{ treeSummary.unassigned }}</template>
+              </span>
+            </span>
             <div class="actions">
-              <el-button type="primary" :disabled="!currentCode" :loading="generating" @click="doGenerate">
-                生成草案
-              </el-button>
-              <el-button :disabled="!currentCode" @click="familyDialog = true">新增岗位族</el-button>
-              <el-button type="success" plain :disabled="!selected.length" @click="approveSelected">
-                批量通过
-              </el-button>
+              <el-radio-group v-model="viewMode" size="small">
+                <el-radio-button value="tree">结构树</el-radio-button>
+                <el-radio-button value="list">列表</el-radio-button>
+              </el-radio-group>
+              <template v-if="viewMode === 'tree'">
+                <el-button
+                  type="primary"
+                  :disabled="!currentCode || treeSummary.unassigned === 0"
+                  :loading="classifying"
+                  @click="doAutoClassify"
+                >
+                  AI 归类
+                </el-button>
+                <el-button :disabled="!currentCode" @click="familyDialog = true">新增大类</el-button>
+              </template>
+              <template v-else>
+                <el-button type="primary" :disabled="!currentCode" :loading="generating" @click="doGenerate">
+                  生成草案
+                </el-button>
+                <el-button :disabled="!currentCode" @click="familyDialog = true">新增岗位族</el-button>
+                <el-button type="success" plain :disabled="!selected.length" @click="approveSelected">
+                  批量通过
+                </el-button>
+              </template>
               <el-button text type="warning" :disabled="!currentCode" @click="toggleIndustry">
                 {{ currentIndustry?.is_active ? '停用行业' : '恢复行业' }}
               </el-button>
@@ -219,9 +313,74 @@ onMounted(refresh)
           </div>
         </template>
 
-        <el-table :data="families" v-loading="loading" stripe @selection-change="selected = $event">
+        <!-- 结构树：大类（文件夹）› 细分（岗位族），可直接把细分归入大类 -->
+        <div v-if="viewMode === 'tree'" v-loading="loading" class="tree-panel">
+          <el-tree
+            v-if="treeData.length"
+            :data="treeData"
+            node-key="node_key"
+            default-expand-all
+            :expand-on-click-node="false"
+            class="family-tree"
+          >
+            <template #default="{ data }">
+              <div class="tree-node" :class="{ 'is-virtual': data.is_virtual }">
+                <el-icon v-if="data.level === 1" class="node-icon folder">
+                  <FolderOpened v-if="data.child_count" />
+                  <Folder v-else />
+                </el-icon>
+                <el-icon v-else class="node-icon doc"><Document /></el-icon>
+                <span class="node-title">{{ data.title }}</span>
+                <template v-if="data.level === 1">
+                  <span class="node-meta">{{ data.child_count }} 个细分</span>
+                  <el-tag v-if="data.is_virtual" size="small" type="warning">待归类</el-tag>
+                </template>
+                <template v-else>
+                  <el-tag size="small" :type="data.status === 'approved' ? 'success' : 'info'">
+                    {{ data.status === 'approved' ? '已通过' : '草案' }}
+                  </el-tag>
+                  <el-tag v-if="data.profile_count > 0" size="small" type="success">
+                    画像 {{ data.profile_count }}
+                  </el-tag>
+                  <el-tag v-if="!data.is_active" size="small" type="info">停用</el-tag>
+                  <el-select
+                    :model-value="data.parent_id"
+                    class="move-select"
+                    size="small"
+                    placeholder="归入大类"
+                    clearable
+                    @change="(value: number | null) => moveFamilyToCategory(data, value ?? null)"
+                  >
+                    <el-option
+                      v-for="cat in categoryOptions"
+                      :key="cat.id!"
+                      :label="cat.title"
+                      :value="cat.id!"
+                    />
+                  </el-select>
+                </template>
+              </div>
+            </template>
+          </el-tree>
+          <el-empty v-else description="这个行业还没有岗位族，切到「列表」新增或生成草案" :image-size="60" />
+        </div>
+
+        <el-table
+          v-else
+          :data="families"
+          v-loading="loading"
+          stripe
+          @selection-change="selected = $event"
+        >
           <el-table-column type="selection" width="44" />
           <el-table-column prop="title" label="岗位族" min-width="160" />
+          <el-table-column label="类型" width="76">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.level === 1 ? 'warning' : 'info'">
+                {{ row.level === 1 ? '大类' : '细分' }}
+              </el-tag>
+            </template>
+          </el-table-column>
           <el-table-column prop="status" label="状态" width="100">
             <template #default="{ row }">
               <el-tag :type="row.status === 'approved' ? 'success' : 'info'">
@@ -252,9 +411,20 @@ onMounted(refresh)
       </template>
     </el-dialog>
 
-    <el-dialog v-model="familyDialog" title="新增岗位族" width="420px">
-      <el-form label-width="70px">
-        <el-form-item label="岗位名"><el-input v-model="familyForm.title" /></el-form-item>
+    <el-dialog v-model="familyDialog" title="新增岗位族" width="440px">
+      <el-form label-width="80px">
+        <el-form-item label="类型">
+          <el-radio-group v-model="familyForm.level">
+            <el-radio :value="2">细分岗位族</el-radio>
+            <el-radio :value="1">大类（文件夹）</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item :label="familyForm.level === 1 ? '大类名' : '岗位名'">
+          <el-input
+            v-model="familyForm.title"
+            :placeholder="familyForm.level === 1 ? '如 前端开发' : '如 Web前端'"
+          />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="familyDialog = false">取消</el-button>
@@ -362,6 +532,64 @@ onMounted(refresh)
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+  align-items: center;
+}
+.tree-sum {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.tree-panel {
+  min-height: 120px;
+}
+.family-tree {
+  background: transparent;
+  --el-tree-node-hover-bg-color: #f3f6fc;
+}
+.family-tree :deep(.el-tree-node__content) {
+  height: 34px;
+  border-radius: 7px;
+}
+.tree-node {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  padding-right: 8px;
+  font-size: 13px;
+}
+.tree-node.is-virtual .node-title {
+  color: #a16207;
+}
+.node-icon {
+  flex: 0 0 auto;
+  font-size: 15px;
+}
+.node-icon.folder {
+  color: #e6a23c;
+}
+.node-icon.doc {
+  color: #8a94a6;
+}
+.node-title {
+  color: var(--ink);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node-meta {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.move-select {
+  width: 128px;
+  margin-left: auto;
+}
+.move-select :deep(.el-select__wrapper) {
+  min-height: 24px;
+  font-size: 12px;
 }
 .panel-head :deep(.el-button) {
   height: 26px;

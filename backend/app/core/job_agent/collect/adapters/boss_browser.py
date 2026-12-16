@@ -47,7 +47,18 @@ from app.core.job_agent.collect.browser.cdp import cookies_for_domain
 from app.core.job_agent.collect.browser.cities import NATIONWIDE_CITY_CODE, city_code
 from app.core.job_agent.collect.browser.driver import CdpDriver
 from app.core.job_agent.collect.browser.font_decode import decode_text, has_private_glyphs
-from app.core.job_agent.collect.browser.risk import describe_signal, is_login_page, normalize_risk
+from app.core.job_agent.collect.browser.login import (
+    read_window_state,
+    request_host_login,
+)
+from app.core.job_agent.collect.browser.pacing import HumanPacer, RiskLock
+from app.core.job_agent.collect.browser.risk import (
+    describe_signal,
+    human_reason,
+    is_login_page,
+    needs_human,
+    normalize_risk,
+)
 from app.core.job_agent.collect.browser.scripts import (
     JS_DETECT_RISK as JS_DETECT_COLLECTION_RISK,
 )
@@ -77,6 +88,14 @@ RISK_CONFIRM_DELAY_S = 2.0
 # 否则一次慢加载就会被误当成"没有更多岗位"，任务静默返回 0 条（真机上出现过）。
 LIST_READ_ATTEMPTS = 3
 LIST_READ_RETRY_DELAY_S = 1.5
+#: 人工处理窗口的轮询间隔（秒）。
+HUMAN_POLL_INTERVAL_S = 2.0
+#: 窗口状态文件里表示"真人处理完成"的状态。
+HUMAN_DONE_STATES = frozenset({"logged_in", "verified"})
+#: 窗口状态文件里表示"窗口已结束但没成功"的状态。
+HUMAN_FAILED_STATES = frozenset({"error", "closed"})
+#: 连续多少条详情解析不出有效内容就停手（页面结构变了时别把 max_items 个详情全翻完）。
+MAX_CONSECUTIVE_DETAIL_MISSES = 3
 
 _DIGIT = re.compile(r"\d")
 
@@ -92,6 +111,8 @@ class BrowserFacade:
     wait_for_load: Callable[..., bool]
     close_tab: Callable[[str], bool]
     scroll: Callable[..., bool] | None = None
+    #: 可选：出风险时截一张图（无窗口模式下唯一的现场证据）。
+    screenshot: Callable[[str], bytes | None] | None = None
 
 
 def _facade_from_driver(driver: CdpDriver) -> BrowserFacade:
@@ -107,6 +128,7 @@ def _facade_from_driver(driver: CdpDriver) -> BrowserFacade:
         wait_for_load=driver.wait_for_load,
         close_tab=driver.close_tab,
         scroll=driver.scroll,
+        screenshot=driver.screenshot,
     )
 
 
@@ -260,6 +282,8 @@ class BossBrowserAdapter:
         sleep: Callable[[float], None] = time.sleep,
         randint: Callable[[int, int], int] = random.SystemRandom().randint,
         driver: CdpDriver | None = None,
+        pacer: HumanPacer | None = None,
+        risk_lock: RiskLock | None = None,
     ) -> None:
         self._facade = facade
         self._chrome = chrome
@@ -267,8 +291,26 @@ class BossBrowserAdapter:
         self._driver = driver
         self.sleep = sleep
         self.randint = randint
+        #: 节奏控制（正态延迟 + 突发惩罚），见 browser/pacing.py。
+        self.pacer = pacer or HumanPacer(LIST_DELAY_S[0], LIST_DELAY_S[1], sleep=sleep)
+        #: 风控冷却锁（撞到风控后一段时间内不再采集），懒加载以免测试碰真实文件。
+        self._risk_lock = risk_lock
         #: 最近一次采集提前停止的原因（例如当日额度用完）；正常结束为 None。
         self.stop_reason: str | None = None
+        #: 本任务是否已经弹过人工处理窗口（登录/验证码/账号异常共用一次机会，避免反复弹、反复撞风控）。
+        self._human_rescue_attempted = False
+
+    @property
+    def risk_lock(self) -> RiskLock:
+        if self._risk_lock is None:
+            path = getattr(get_settings(), "collect_browser_risk_lock_file", "./.state/boss_risk_lock.json")
+            self._risk_lock = RiskLock(path)
+        return self._risk_lock
+
+    def _pace(self, band: tuple[int, int]) -> None:
+        """按某个延迟区间等一会儿（区间不同，突发惩罚共用同一份历史）。"""
+        self.pacer.delay_min, self.pacer.delay_max = float(band[0]), float(band[1])
+        self.pacer.wait()
 
     @property
     def driver(self) -> CdpDriver:
@@ -303,6 +345,9 @@ class BossBrowserAdapter:
         acquire_browser(target.task_id)
         try:
             ensure_running(target.task_id, "采集开始前")
+            # 冷却锁还在：连浏览器都不开（反复撞风控只会让封禁更近）。
+            if self.risk_lock.active():
+                raise SourceUnavailable(self.risk_lock.describe())
             if not self.chrome.open():
                 raise SourceUnavailable("采集 Chrome 未能启动，请检查 Chrome 安装与调试端口设置")
             ensure_running(target.task_id, "浏览器打开后")
@@ -369,6 +414,23 @@ class BossBrowserAdapter:
         rows: list[RawJobRow] = []
         seen: set[str] = set()
         worker = detail_tab = None
+        self.stop_reason = None
+        started = time.monotonic()
+        settings = get_settings()
+        budget_s = float(getattr(settings, "collect_browser_target_time_budget_s", 600) or 0)
+        misses = 0
+
+        def out_of_budget() -> bool:
+            return budget_s > 0 and time.monotonic() - started > budget_s
+
+        def stop_for_budget() -> list[RawJobRow]:
+            self.stop_reason = (
+                f"单次采集已跑 {int(budget_s)} 秒，按时间预算提前收手"
+                f"（已抓 {len(rows)} 条，剩下的下次再采）"
+            )
+            logger.warning("BOSS browser collect stopped early | {}", self.stop_reason)
+            return rows
+
         try:
             if self.quota.exhausted():
                 # 一开始就没有额度：直接报原因，连搜索页都不打开。
@@ -378,21 +440,25 @@ class BossBrowserAdapter:
                 raise SourceUnavailable("无法打开 BOSS 搜索页")
             for page in range(1, max(1, target.max_pages) + 1):
                 ensure_running(target.task_id, f"第 {page} 页开始前")
+                if out_of_budget():
+                    return stop_for_budget()
                 if page > 1:
                     if self.facade.evaluate(worker, JS_IS_SCROLL_LIST) is True:
                         self._scroll_more(worker)
                     else:
                         self.facade.navigate(worker, search_url(target.title, code, page=page))
-                self.sleep(self.randint(*LIST_DELAY_S))
+                self._pace(LIST_DELAY_S)
                 ensure_running(target.task_id, f"第 {page} 页读取前")
                 self.facade.wait_for_load(worker, timeout=10)
-                self._raise_if_risk(worker)
+                self._raise_if_risk(worker, target.task_id)
                 jobs = self._read_list(worker)
                 fresh = [job for job in jobs if isinstance(job, dict) and job.get("url") and job["url"] not in seen]
                 if not fresh:
                     break
                 for item in fresh:
                     ensure_running(target.task_id, "打开下一条详情前")
+                    if out_of_budget():
+                        return stop_for_budget()
                     seen.add(item["url"])
                     if not self.quota.take():  # 每打开一个详情页消耗 1 个当日额度
                         self.stop_reason = self._quota_exhausted()
@@ -405,17 +471,30 @@ class BossBrowserAdapter:
                             raise SourceUnavailable("无法打开 BOSS 详情页")
                     else:
                         self.facade.navigate(detail_tab, detail_url)
-                    self.sleep(self.randint(*DETAIL_DELAY_S))
+                    self._pace(DETAIL_DELAY_S)
                     ensure_running(target.task_id, "详情页读取前")
                     self.facade.wait_for_load(detail_tab, timeout=10)
-                    self._raise_if_risk(detail_tab)
+                    self._raise_if_risk(detail_tab, target.task_id)
                     detail = _json(self.facade.evaluate(detail_tab, JS_EXTRACT_DETAIL))
                     if not isinstance(detail, dict):
                         raise SourceUnavailable("BOSS 详情页无法解析，页面结构可能已变化")
                     row = build_row(item, detail, target=target, keyword=target.title, city_code=code)
                     if row is None:
-                        logger.warning("BOSS 行缺少链接/标题/公司/JD，已跳过 | url={}", item["url"])
+                        misses += 1
+                        logger.warning(
+                            "BOSS 行缺少链接/标题/公司/JD，已跳过 | url={} | 连续失败={}",
+                            item["url"],
+                            misses,
+                        )
+                        if misses >= MAX_CONSECUTIVE_DETAIL_MISSES:
+                            self.stop_reason = (
+                                f"连续 {misses} 条岗位详情解析不出有效内容，页面结构可能已变化，"
+                                f"已停止以免白白消耗额度（已抓 {len(rows)} 条）"
+                            )
+                            logger.warning("BOSS browser collect stopped early | {}", self.stop_reason)
+                            return rows
                         continue
+                    misses = 0
                     rows.append(row)
                     if len(rows) >= limit:
                         return rows
@@ -450,8 +529,14 @@ class BossBrowserAdapter:
         self.facade.scroll(tab, direction="bottom")
         self.facade.evaluate(tab, JS_DISPATCH_LIST_SCROLL)
 
-    def _raise_if_risk(self, tab: str) -> None:
-        """风险信号出现时二次确认（避免瞬时误报），确认后立即停止。"""
+    def _raise_if_risk(self, tab: str, task_id: int | None = None) -> None:
+        """风险信号出现时二次确认（避免瞬时误报），确认后：能叫真人的先弹窗，处理完继续采。
+
+        分工：
+        - 需要真人（登录墙 / 验证码 / 账号异常）→ `_try_human_rescue` 弹宿主机窗口；
+          你处理完并复查页面确实干净了 → 正常返回，调用方接着读页面；
+        - 弹不了窗 / 处理完还在报 / 不是"真人能解"的（访问频繁、被拦截）→ 立刻停，抛 SourceBlocked。
+        """
         first = self._risk_kind(self.facade.evaluate(tab, JS_DETECT_COLLECTION_RISK))
         if first is None:
             return
@@ -461,7 +546,129 @@ class BossBrowserAdapter:
             return
         # 登录页上有“验证码登录”字样，会被检测脚本归为验证码；
         # 对使用者必须说成"需要重新登录"（话术在 risk.describe_signal 里统一）。
-        raise SourceBlocked(describe_signal(signal, login_page=self._is_login_page(tab)))
+        login_page = self._is_login_page(tab)
+        kind = "login_required" if (login_page and signal["kind"] == "captcha") else signal["kind"]
+
+        note = ""
+        if needs_human(kind):
+            resolved, note = self._try_human_rescue(tab, kind, task_id)
+            if resolved:
+                return
+
+        message = describe_signal(signal, login_page=login_page)
+        if note:
+            message = f"{message}。{note}"
+        shot = self._save_blocked_shot(tab, kind)
+        if shot:
+            message = f"{message}；页面已截图：{shot}"
+        cooldown = self._lock_risk(kind)
+        if cooldown:
+            message = f"{message}；{cooldown}"
+        raise SourceBlocked(message)
+
+    def _try_human_rescue(self, tab: str, kind: str, task_id: int | None) -> tuple[bool, str]:
+        """撞上需要真人处理的页面：在宿主机弹窗等你处理，处理完把登录态续上并回到原页面。
+
+        返回 `(是否已解决, 给用户看的一句说明)`。
+        - 一个任务只弹一次（`_human_rescue_attempted`）：避免反复弹窗、反复撞风控；
+        - 桥没开/窗口报错/等超时 → 返回 False（调用方照常停下报错，不会挂死）；
+        - 处理完会重新注入 Cookie + 重新打开原页面复查，确认页面干净才算解决。
+        """
+        settings = get_settings()
+        if not getattr(settings, "collect_browser_auto_login", True):
+            return False, "自动弹窗已关闭（collect_browser_auto_login=false），请手动处理 BOSS 后再跑"
+        if self._human_rescue_attempted:
+            return False, "这个任务已经弹过一次处理窗口了；处理完成后重新跑任务即可"
+        self._human_rescue_attempted = True
+
+        reason = human_reason(kind) or "login"
+        try:
+            url = str(self.facade.evaluate(tab, JS_PAGE_URL) or "")
+        except Exception:  # noqa: BLE001 - 取不到当前地址就不带 url，只开登录页
+            url = ""
+        result = request_host_login(reason=reason, url=url or None)
+        if not result.get("ok"):
+            hint = result.get("hint") or result.get("reason") or "宿主机登录桥没有运行"
+            return False, (
+                f"需要你手动处理，但没能自动弹窗（{hint}）；"
+                "也可以在 backend 目录运行 python scripts/boss_login_window.py"
+            )
+        logger.info("已请宿主机弹出处理窗口 | reason={} | task_id={} | url={}", reason, task_id, url)
+
+        wait_s = max(10.0, float(getattr(settings, "collect_browser_human_wait_s", 300) or 300))
+        attempts = max(1, int(wait_s // HUMAN_POLL_INTERVAL_S))
+        deadline = time.monotonic() + wait_s
+        state, message = "none", ""
+        last_note = ""
+        for _ in range(attempts):
+            ensure_running(task_id, "等待你在弹窗里处理 BOSS 中")
+            state, message = read_window_state()
+            if state in HUMAN_DONE_STATES:
+                break
+            if state in HUMAN_FAILED_STATES:
+                return False, f"弹窗已结束但没处理成功（{message or state}）"
+            if state == "waiting" and message:
+                last_note = message
+            if time.monotonic() >= deadline:
+                break
+            self.sleep(HUMAN_POLL_INTERVAL_S)
+        if state not in HUMAN_DONE_STATES:
+            detail = f"（{last_note}）" if last_note else ""
+            return False, f"等了 {int(wait_s)} 秒还没检测到处理完成{detail}；窗口还开着的话处理完重跑任务即可"
+
+        # 你处理完了：把最新登录态注入采集浏览器，回到原页面复查是否真的干净了。
+        self._inject_login_state()
+        if url:
+            self.facade.navigate(tab, url)
+            self.facade.wait_for_load(tab, timeout=10)
+        self.sleep(RISK_CONFIRM_DELAY_S)
+        still = self._risk_kind(self.facade.evaluate(tab, JS_DETECT_COLLECTION_RISK))
+        if still is None:
+            logger.info("真人处理完成后采集恢复 | reason={} | task_id={} | state={}", reason, task_id, state)
+            return True, ""
+        return False, f"你已在弹窗里处理过（{message or state}），但回到页面仍在报「{still.get('kind')}」"
+
+    def _lock_risk(self, kind: str) -> str:
+        """给平台级风控上了冷却锁，返回一句给用户看的话。
+
+        登录墙不算"平台在生气"（只是登录态过期），上锁没意义——重登就好；
+        验证码/拦截/频率限制才是真风控，锁住让后续任务别接着撞。
+        """
+        if kind in {"login_required", "user_stopped"}:
+            return ""
+        settings = get_settings()
+        low = max(1, getattr(settings, "collect_browser_risk_cooldown_min", 10))
+        high = max(low, getattr(settings, "collect_browser_risk_cooldown_max", 25))
+        minutes = self.randint(low, high)
+        try:
+            self.risk_lock.set(f"BOSS {kind}", minutes)
+        except Exception as exc:  # noqa: BLE001 - 上锁失败不该盖掉风控本身的报错
+            logger.warning("风控冷却锁写入失败 | error={}", exc)
+            return f"建议冷却 {minutes} 分钟后再采集"
+        return f"已按风控冷却 {minutes} 分钟，期间再点采集会直接跳过（免得越试越久）"
+
+    def _save_blocked_shot(self, tab: str, kind: str) -> str | None:
+        """无窗口模式下把出事的页面截下来，省得"只知道被拦、看不到长什么样"。"""
+        screenshot = getattr(self.facade, "screenshot", None)
+        if screenshot is None:
+            return None
+        try:
+            data = screenshot(tab)
+        except Exception as exc:  # noqa: BLE001 - 截图失败不影响停止采集
+            logger.warning("风控截图失败 | error={}", exc)
+            return None
+        if not data:
+            return None
+        try:
+            target = Path(get_settings().collect_browser_cookie_file).expanduser().parent
+            target = target / f"boss_blocked_{kind}.png"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            logger.warning("风控截图已保存 | path={}", target.resolve())
+            return str(target.resolve())
+        except OSError as exc:
+            logger.warning("风控截图写入失败 | error={}", exc)
+            return None
 
     def _is_login_page(self, tab: str) -> bool:
         return is_login_page(self.facade.evaluate(tab, JS_PAGE_URL))

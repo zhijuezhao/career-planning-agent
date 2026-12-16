@@ -45,10 +45,11 @@ def _step(key, status="completed", attempt=1, started_at=None, message=None, err
 
 def test_spec_covers_documented_task_types():
     """说明书必须和真实工作流的步骤名对得上，不能让白板画出根本不存在的步骤。"""
-    assert set(get_spec("job_collect").steps[i].key for i in range(2)) == {
+    assert [s.key for s in get_spec("job_collect").steps] == [
         "load_targets",
         "fetch_and_stage",
-    }
+        "pipeline",
+    ]
     assert [s.key for s in get_spec("industry_automation").steps] == [
         "load_targets",
         "fetch_and_stage",
@@ -70,11 +71,11 @@ def test_running_task_marks_current_and_pending():
         [_step("load_targets"), _step("fetch_and_stage", status="running")],
     )
     assert board["workflow"]["task_type"] == "job_collect"
-    assert [n["status"] for n in board["nodes"]] == ["completed", "running"]
+    assert [n["status"] for n in board["nodes"]] == ["completed", "running", "pending"]
     assert board["current_node"] == "fetch_and_stage"
     assert board["failed_node"] is None
     assert board["terminal"] is False
-    assert board["counts"] == {"completed": 1, "running": 1}
+    assert board["counts"] == {"completed": 1, "running": 1, "pending": 1}
     assert board["nodes"][0]["started_at"] == _T0.isoformat()
 
 
@@ -105,12 +106,15 @@ def test_failure_without_step_record_marks_rest_blocked():
 
 
 def test_terminal_task_shows_unrecorded_steps_as_skipped():
-    board = build_board(_task(status="awaiting_review"), [_step("load_targets"), _step("fetch_and_stage")])
-    assert [n["status"] for n in board["nodes"]] == ["completed", "completed"]
+    board = build_board(
+        _task(status="awaiting_review"),
+        [_step("load_targets"), _step("fetch_and_stage"), _step("pipeline")],
+    )
+    assert [n["status"] for n in board["nodes"]] == ["completed", "completed", "completed"]
     assert board["terminal"] is True
 
     board2 = build_board(_task(status="cancelled"), [])
-    assert [n["status"] for n in board2["nodes"]] == ["skipped", "skipped"]
+    assert [n["status"] for n in board2["nodes"]] == ["skipped", "skipped", "skipped"]
     assert board2["current_node"] is None
 
 
@@ -131,7 +135,7 @@ def test_steps_outside_spec_are_still_visible():
 
 def test_spec_step_without_record_is_pending_before_terminal():
     board = build_board(_task(status="pending"), [], spec=get_spec("job_collect"))
-    assert [n["status"] for n in board["nodes"]] == ["pending", "pending"]
+    assert [n["status"] for n in board["nodes"]] == ["pending", "pending", "pending"]
     assert board["current_node"] == "load_targets"
 
 

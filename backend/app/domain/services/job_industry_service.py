@@ -100,12 +100,15 @@ async def list_families(
     industry_code: str | None = None,
     status: str | None = None,
     include_inactive: bool = False,
+    level: int | None = None,
 ) -> list[JobFamily]:
     query = select(JobFamily).order_by(JobFamily.priority, JobFamily.id)
     if industry_code:
         query = query.where(JobFamily.industry_code == industry_code)
     if status:
         query = query.where(JobFamily.status == status)
+    if level is not None:
+        query = query.where(JobFamily.level == level)
     if not include_inactive:
         query = query.where(JobFamily.is_active.is_(True))
     return list((await session.execute(query)).scalars())
@@ -121,10 +124,20 @@ async def create_family(
     status: str = "draft",
     sample_target: int = 5,
     priority: int = 100,
+    level: int = 2,
+    parent_id: int | None = None,
 ) -> JobFamily:
     title = title.strip()
     if not title:
         raise ValueError("岗位名不能为空")
+    if level not in (1, 2):
+        raise ValueError("level 只能是 1（大类）或 2（细分）")
+    if level == 1:
+        parent_id = None
+    if parent_id is not None:
+        parent = await session.get(JobFamily, parent_id)
+        if parent is None or parent.level != 1 or parent.industry_code != industry_code:
+            raise ValueError("parent_id 必须是同行业的大类岗位族")
     title_key = normalise_title(title)
     exists = (
         await session.execute(
@@ -146,6 +159,8 @@ async def create_family(
         sample_target=sample_target,
         priority=priority,
         is_active=True,
+        level=level,
+        parent_id=parent_id,
     )
     session.add(row)
     await session.flush()
@@ -159,6 +174,25 @@ async def update_family(session: AsyncSession, family_id: int, **fields: Any) ->
     if "title" in fields and fields["title"]:
         row.title = fields["title"].strip()
         row.title_key = normalise_title(row.title)
+    if "level" in fields and fields["level"] is not None:
+        new_level = int(fields["level"])
+        if new_level not in (1, 2):
+            raise ValueError("level 只能是 1（大类）或 2（细分）")
+        if new_level == 2 and int(row.level or 2) == 1:
+            child_count = (
+                await session.execute(
+                    select(func.count()).select_from(JobFamily).where(JobFamily.parent_id == row.id)
+                )
+            ).scalar() or 0
+            if child_count:
+                raise ValueError(f"该大类下还有 {child_count} 个细分岗位族，先移出再改为细分")
+        row.level = new_level
+        if new_level == 1:
+            row.parent_id = None
+    if "parent_id" in fields:
+        from app.domain.services.job_tree_service import set_family_parent
+
+        await set_family_parent(session, family_id, fields["parent_id"])
     for key in ("aliases", "status", "sample_target", "priority", "is_active", "notes"):
         if key in fields and fields[key] is not None:
             setattr(row, key, fields[key])
@@ -209,7 +243,7 @@ async def generate_families(
     ).scalar_one_or_none()
     if industry is None:
         raise ValueError("行业不存在")
-    existing = await list_families(session, industry_code=industry_code)
+    existing = await list_families(session, industry_code=industry_code, level=2)
 
     from app.core.llm.gateway import get_llm_gateway
 

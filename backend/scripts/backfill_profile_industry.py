@@ -19,13 +19,12 @@ from collections import Counter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from loguru import logger
-from sqlalchemy import select
-
 from app.core.dedup_keys import normalise_title
 from app.core.job_agent.tools.pre_cleaner import _clean_industry
 from app.domain.models.job import JobProfile, JobRawData
 from app.infrastructure.database import async_session_factory
+from loguru import logger
+from sqlalchemy import select
 
 
 async def backfill(*, dry_run: bool = False) -> dict[str, int]:

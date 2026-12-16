@@ -212,6 +212,29 @@ if (Test-Path $bossHunterExe) {
     Write-Host '[warn] BossHunter not installed; sidebar 采集调度会不可用' -ForegroundColor Yellow
 }
 
+# 5b) BOSS 登录桥（宿主机 8766）：容器里弹不出窗口，登录窗口只能由宿主机拉起来。
+# 与 BossHunter 无关，本项目自己的采集链路要用它，所以单独启动。
+$loginBridge = Join-Path $root 'backend\scripts\login_bridge.py'
+$loginBridgeRunning = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like '*login_bridge.py*' } |
+    Select-Object -First 1
+if ($loginBridgeRunning) {
+    Write-Host '[skip] BOSS 登录桥已在运行 (8766)' -ForegroundColor DarkGray
+} elseif (Test-Path $loginBridge) {
+    $venvPython = Join-Path $root 'backend\.venv\Scripts\python.exe'
+    $python = if (Test-Path $venvPython) { $venvPython } else { (Get-Command python -ErrorAction SilentlyContinue).Source }
+    if ($python) {
+        Start-DetachedProcess 'boss login bridge' "`"$python`" `"$loginBridge`"" (Join-Path $root 'backend') (Join-Path $logDir 'login-bridge.log')
+        if (Wait-Port 8766 $ServiceWaitSeconds) {
+            Write-Host '[ok] BOSS 登录桥 -> 127.0.0.1:8766（管理端点「登录 BOSS」即可弹窗）' -ForegroundColor Green
+        } else {
+            Write-Host '[warn] BOSS 登录桥未监听 8766，见 logs/login-bridge.log' -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host '[warn] python not found; 登录桥未启动，撞到登录墙不会自动弹窗' -ForegroundColor Yellow
+    }
+}
+
 Write-Host ''
 Write-Host '========== ready ==========' -ForegroundColor Cyan
 Write-Host "student : http://localhost:5173/"

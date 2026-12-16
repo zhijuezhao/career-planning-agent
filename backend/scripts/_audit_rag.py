@@ -2,8 +2,8 @@
 
 只读，不写库。用法：
     cd backend
-    $env:PYTHONPATH='D:\code\Qoder\student job agent\backend'
-    D:\python\python.exe scripts\_audit_rag.py
+    $env:PYTHONPATH='D:\\code\\Qoder\\student job agent\backend'
+    D:\\python\\python.exe scripts\\_audit_rag.py
 """
 
 from __future__ import annotations

@@ -71,18 +71,31 @@ TRANSFORM = StepSpec(
     on_failure="字段映射或数据质量不达标，看步骤统计定位具体行。",
 )
 
+DISCOVER_INDUSTRIES = StepSpec(
+    key="discover_industries",
+    title="AI 发现行业与岗位族",
+    detail="让模型根据你的方向描述给出行业和常见岗位族，写进行业字典与岗位族（已批准），不需要手输行业。",
+    on_failure="模型不可用时不会编造：回落到行业字典里已有的已批准岗位族，汇报里会写明用的是哪一批。",
+)
+
 WORKFLOW_SPECS: dict[str, WorkflowSpec] = {
     "job_collect": WorkflowSpec(
         task_type="job_collect",
         title="岗位采集",
-        purpose="只做采集：抓到岗位先落暂存，等人工确认后才进正式库。",
-        steps=(LOAD_TARGETS, FETCH_AND_STAGE),
+        purpose="只做采集：抓到岗位先落暂存，等人工确认后才进正式库；选「采集并入库」时直接进管线。",
+        steps=(LOAD_TARGETS, FETCH_AND_STAGE, PIPELINE),
     ),
     "industry_automation": WorkflowSpec(
         task_type="industry_automation",
         title="行业自动化采集",
         purpose="采集 + 自动入库：抓取暂存后直接进统一管线，聚合成行业画像。",
         steps=(LOAD_TARGETS, FETCH_AND_STAGE, PIPELINE),
+    ),
+    "industry_discovery": WorkflowSpec(
+        task_type="industry_discovery",
+        title="AI 自主采集",
+        purpose="不给关键词：模型先定行业和岗位族，再自动采集并入库，跑完在行业字典里能看到新岗位族。",
+        steps=(DISCOVER_INDUSTRIES, LOAD_TARGETS, FETCH_AND_STAGE, PIPELINE),
     ),
     "import": WorkflowSpec(
         task_type="import",

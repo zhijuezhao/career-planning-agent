@@ -141,6 +141,16 @@ class CdpDriver:
             return False
         return self._client.scroll(target_id, y=y, direction=direction)
 
+    def screenshot(self, target_id: str) -> bytes | None:
+        """截当前标签页（无窗口模式下唯一能"看见"页面的方式）。"""
+        if self._client is None or not self._client.is_open:
+            return None
+        try:
+            return self._client.screenshot(target_id)
+        except (CdpError, CdpUnavailable) as exc:
+            logger.warning("页面截图失败 | target={} | error={}", target_id, exc)
+            return None
+
     def set_cookies(self, cookies: list[dict[str, Any]]) -> int:
         """写入 Cookie（登录态注入）。浏览器没连上时返回 0，不抛异常打断采集。"""
         if self._client is None or not self._client.is_open:

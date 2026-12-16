@@ -102,10 +102,19 @@ def test_three_sources_registered():
 
 
 @pytest.mark.asyncio
-async def test_boss_without_cookie_is_explicitly_unavailable():
+async def test_boss_without_cookie_is_explicitly_unavailable(monkeypatch):
+    """没有任何登录态时必须明说"不可用"，而不是发一坨匿名请求。
+
+    注意：适配器在 `BOSS_COOKIE` 为空时会回落到登录窗口导出的 cookie 文件
+    （真机需要），所以这里把回落也打成空——否则本机 `.state/boss_cookies.json`
+    存在时这个用例会偷偷跑真实网络请求（实测真的抓了 20 条）。
+    """
+    from app.core.job_agent.collect.adapters import boss as boss_module
+
     settings = get_settings()
     if settings.boss_cookie:
         pytest.skip("本机已配置 BOSS_COOKIE，跳过缺 cookie 用例")
+    monkeypatch.setattr(boss_module, "cookie_header", lambda: "")
     with pytest.raises(SourceUnavailable):
         await BossAdapter().fetch(
             CollectTarget(task_id=1, industry_code="internet_it", title="前端")

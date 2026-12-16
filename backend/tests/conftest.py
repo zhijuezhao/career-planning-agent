@@ -622,3 +622,34 @@ def isolate_collect_browser_quota(tmp_path_factory):
     )
     yield
     patch.undo()
+
+
+# ── 风控冷却锁的隔离（2026-12-15）─────────────────────────────────────────────
+# 同一类问题：适配器撞到风控会把「冷却到什么时候」写进 backend/.state/boss_risk_lock.json。
+# 单测里不隔离的话，一个用例触发了风控，后面所有用例都会被"冷却中"挡掉（实测 26 个连环失败）。
+# 做法：每个用例用独立的锁文件，触发风控也只污染自己的临时目录。
+
+
+@pytest.fixture(autouse=True)
+def isolate_collect_browser_risk_lock(tmp_path, monkeypatch):
+    from app.config import get_settings
+    from app.core.job_agent.collect.adapters import boss_browser as boss_browser_module
+
+    lock_file = str(tmp_path / "boss_risk_lock.json")
+    monkeypatch.setattr(
+        boss_browser_module,
+        "get_settings",
+        lambda: get_settings().model_copy(update={"collect_browser_risk_lock_file": lock_file}),
+    )
+    # 顺带把"叫宿主机弹窗"也隔离掉：单测绝不能真去连 host.docker.internal:8766 或读桌面上
+    # 上次留下的窗口状态。要测弹窗救援的用例自己再 monkeypatch 这两个函数。
+    monkeypatch.setattr(
+        boss_browser_module,
+        "request_host_login",
+        lambda *args, **kwargs: {
+            "ok": False,
+            "reason": "bridge_off",
+            "hint": "测试环境没有宿主机登录桥",
+        },
+    )
+    monkeypatch.setattr(boss_browser_module, "read_window_state", lambda: ("none", ""))

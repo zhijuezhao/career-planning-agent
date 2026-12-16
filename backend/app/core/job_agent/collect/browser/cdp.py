@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 from dataclasses import dataclass
@@ -375,6 +376,30 @@ class CdpClient:
             logger.debug("读页面信息失败 | target={} | error={}", target_id, exc)
             return None
         return data if isinstance(data, dict) else None
+
+    def screenshot(self, target_id: str, *, timeout: float = 20.0) -> bytes | None:
+        """整页截图（PNG 字节）。
+
+        用来在**不弹窗口**的前提下，把"登录页/验证码页长什么样"给你看：
+        无窗口模式下没有东西可盯，只能靠截图。
+        """
+        try:
+            result = self.call(
+                "Page.captureScreenshot",
+                {"format": "png"},
+                session_id=self.attach(target_id),
+                timeout=timeout,
+            )
+        except (CdpError, CdpUnavailable) as exc:
+            logger.warning("页面截图失败 | target={} | error={}", target_id, exc)
+            return None
+        data = result.get("data")
+        if not isinstance(data, str) or not data:
+            return None
+        try:
+            return base64.b64decode(data)
+        except ValueError:
+            return None
 
     def wait_for_load(self, target_id: str, timeout: float = 10.0) -> bool:
         """轮询 `document.readyState === 'complete'`；超时返回 False（不抛异常，交给上层决定）。"""

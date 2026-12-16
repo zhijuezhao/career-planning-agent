@@ -60,6 +60,8 @@ class TaskContext:
         self.stats["step_count"] = int(self.stats.get("step_count", 0)) + 1
         if stats:
             self.stats.update(stats)
+        # 步骤一开始就落库：白板才能看到"现在在哪一步"，不然要等任务结束才有记录。
+        await self._publish()
 
         try:
             yield row
@@ -67,7 +69,16 @@ class TaskContext:
             row.status = "failed"
             row.error = f"{type(exc).__name__}: {exc}"[:2000]
             row.finished_at = _now()
-            await self.session.flush()
+            try:
+                await self.session.flush()
+            except Exception:  # noqa: BLE001 - 会话可能已被中途 flush 错误污染
+                await self._reset()
+                row = await self.session.get(AgentTaskStep, row.id) or row
+                row.status = "failed"
+                row.error = f"{type(exc).__name__}: {exc}"[:2000]
+                row.finished_at = _now()
+                await self.session.flush()
+            await self._publish()
             raise
         else:
             row.status = "completed"
@@ -75,6 +86,23 @@ class TaskContext:
             if stats:
                 row.stats = {**(row.stats or {}), **stats}
             await self.session.flush()
+            await self._publish()
+
+    async def _publish(self) -> None:
+        """把步骤与粗进度提交出去，让白板能边跑边看；失败不打断业务。"""
+        try:
+            done = int(self.stats.get("step_count", 0))
+            # 粗略进度：每完成一步推进 20%，收尾由 runner 置 100
+            self.task.progress = min(90, max(self.task.progress or 0, done * 20))
+            await self.session.commit()
+        except Exception:  # noqa: BLE001
+            logger.warning("TaskContext publish failed | task_id={}", self.task.id)
+
+    async def _reset(self) -> None:
+        try:
+            await self.session.rollback()
+        except Exception:  # noqa: BLE001
+            logger.warning("TaskContext rollback failed | task_id={}", self.task.id)
 
     def warning(self, message: str) -> None:
         """记录非致命问题；汇总会写进 warnings，任务仍然继续。"""

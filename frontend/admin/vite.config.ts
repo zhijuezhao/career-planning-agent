@@ -22,6 +22,10 @@ export default defineConfig({
       '/api': {
         target: 'http://localhost:8002',
         changeOrigin: true,
+        // 审批入库这类慢接口要跑 1 分钟以上：dev server 的代理别先超时
+        // （否则浏览器拿到的是 504，看起来像"后端挂了"）。
+        timeout: 190000,
+        proxyTimeout: 190000,
       },
     },
   },

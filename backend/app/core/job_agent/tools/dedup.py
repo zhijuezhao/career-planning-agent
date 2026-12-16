@@ -96,8 +96,14 @@ def _is_fuzzy_duplicate(
     return False
 
 
+#: 模糊去重的比对窗口：无标识行只跟"最近 N 条已保留行"比。
+#:
+#: 模糊比对是 O(n²)：一次导入几百行时，逐条跟全部已保留行算相似度会把
+#: 清洗阶段拖成瓶颈。同一批里重复的岗位几乎总是相邻出现，只看最近 300 条
+#: 足以命中；超出窗口的情况只在日志里说明，不改变其他两级精确去重的行为。
+_MAX_FUZZY_WINDOW = 300
+
 #: 单阶段删除比例超过这个值就在结果里报「告警」（0.5 = 50%）。
-#
 # 为什么需要（2026-10-03）：真实事故里 `(岗位名, 公司)` 一级把 100 行删成 1 行
 # （删掉 99%），工单却报 `completed` + `success_count=1`，管理员**看不到任何异常**。
 # 护栏不阻止删除（有些表确实几乎全重复），但必须让"删了很多"这件事显式可见。
@@ -196,9 +202,14 @@ async def deduplicate_jobs(
                 continue
             seen_title_company.add(key)
 
-        # ── 第 3 级：同公司内近似岗位名（仅无标识行）───────────────────────
+        # ── 第 3 级：同公司内近似岗位名（仅无标识行，只看最近窗口）──────────
         if _is_fuzzy_duplicate(
-            row, unidentified_kept, fuzzy_threshold, company_field, title_field, city_field
+            row,
+            unidentified_kept[-_MAX_FUZZY_WINDOW:],
+            fuzzy_threshold,
+            company_field,
+            title_field,
+            city_field,
         ):
             fuzzy_removed += 1
             continue
@@ -217,6 +228,12 @@ async def deduplicate_jobs(
         key_removed,
         fuzzy_removed,
     )
+    if len(unidentified_kept) > _MAX_FUZZY_WINDOW:
+        logger.info(
+            "Fuzzy dedup window capped | kept={} | window={} | 更早的无标识行不再参与模糊比对",
+            len(unidentified_kept),
+            _MAX_FUZZY_WINDOW,
+        )
 
     alerts = _removal_alerts(
         [

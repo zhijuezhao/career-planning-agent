@@ -93,6 +93,35 @@ class TestGroupRawRows:
     def test_empty_input(self):
         assert group_raw_rows([]) == {}
 
+    def test_small_level_groups_merge_into_unlimited(self):
+        """8 条被等级拆成 4+4，两组都不到 5 条 —— 给门槛就并成「不限」8 条照常聚合。"""
+        rows = [_raw("会计", "5000", description="应届毕业生，负责账务处理") for _ in range(4)] + [
+            _raw("会计", "9000", description="要求3-5年工作经验，负责总账") for _ in range(4)
+        ]
+        unmerged = group_raw_rows(rows)
+        assert {key[1] for key in unmerged} == {"初级", "中级"}
+        assert all(len(group) < 5 for group in unmerged.values())
+
+        merged = group_raw_rows(rows, min_postings=5)
+        assert list(merged) == [("会计", "不限")]
+        assert len(merged[("会计", "不限")]) == 8
+
+    def test_big_level_groups_stay_and_leftovers_merge(self):
+        """够门槛的等级原样保留；零散组并进「不限」，没有被丢下的岗位。"""
+        rows = [_raw("会计", "5000", description="应届毕业生，负责账务处理") for _ in range(6)] + [
+            _raw("会计", "9000", description="要求3-5年工作经验，负责总账") for _ in range(2)
+        ]
+        merged = group_raw_rows(rows, min_postings=5)
+        assert {key: len(value) for key, value in merged.items()} == {
+            ("会计", "初级"): 6,
+            ("会计", "不限"): 2,
+        }
+
+    def test_without_threshold_grouping_is_unchanged(self):
+        """默认不传门槛时保持原样（老调用方不受影响）。"""
+        rows = [_raw("会计", "5000", description="应届毕业生") for _ in range(4)]
+        assert list(group_raw_rows(rows)) == [("会计", "初级")]
+
 
 class TestBuildGroupInput:
     def test_includes_key_fields(self):

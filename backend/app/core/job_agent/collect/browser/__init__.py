@@ -274,7 +274,20 @@ class DebugChrome:
     进程生命周期与浏览器一致，不需要额外常驻服务。
     `launch_args`：额外浏览器参数（容器里一般要 `--no-sandbox --headless=new`）。
     两者都只影响"怎么拉起进程"，不影响后面的 CDP 连接方式——换部署形态只改配置。
+
+    `headless=True`（默认）时由这里补上无窗口参数，并**忽略 launcher**：
+    有 headless 就不需要虚拟显示器，`xvfb-run` 反而会多起一个进程。
     """
+
+    #: headless 模式下补的参数：无窗口 + 关掉"自动化"指纹 + 固定视口（BOSS 按视口算布局）。
+    #: `--disable-blink-features=AutomationControlled` 不会隐藏 UA，
+    #: 只是别让页面从 `navigator.webdriver` 一眼看出是脚本——风控里最常见的判定项之一。
+    HEADLESS_ARGS = (
+        "--headless=new",
+        "--window-size=1440,900",
+        "--hide-scrollbars",
+        "--disable-blink-features=AutomationControlled",
+    )
 
     def __init__(
         self,
@@ -285,6 +298,7 @@ class DebugChrome:
         start_timeout_s: float = 20.0,
         launch_args: Sequence[str] | None = None,
         launcher: Sequence[str] | None = None,
+        headless: bool = False,
         sleep: Callable[[float], None] = time.sleep,
         popen: Callable[[list[str]], Any] = _spawn,
         port_open: Callable[[int], bool] = _port_open,
@@ -296,6 +310,7 @@ class DebugChrome:
         self.start_timeout_s = float(start_timeout_s)
         self.launch_args = [str(arg) for arg in (launch_args or ())]
         self.launcher = [str(arg) for arg in (launcher or ())]
+        self.headless = bool(headless)
         self._sleep = sleep
         self._popen = popen
         self._port_open = port_open
@@ -355,16 +370,27 @@ class DebugChrome:
             )
         # 必须是绝对路径：真机实测 Chrome 158 收到相对路径会立即退出（退出码 0），调试端口不会打开。
         profile = Path(self.profile_dir).expanduser().resolve()
+        extra = list(self.launch_args)
+        launcher = list(self.launcher)
+        if self.headless:
+            # 已经显式写了 --headless（旧配置/容器）就不重复加，只补其它无窗口参数。
+            if any(arg.startswith("--headless") for arg in extra):
+                extra = [*extra, *[arg for arg in self.HEADLESS_ARGS[1:] if arg not in extra]]
+            else:
+                extra = [*self.HEADLESS_ARGS, *extra]
+            if launcher:
+                logger.info("headless 模式：忽略 launcher {}", " ".join(launcher))
+                launcher = []
         try:
             profile.mkdir(parents=True, exist_ok=True)
             _clear_stale_profile_lock(profile)
             proc = self._popen(
                 [
-                    *self.launcher,
+                    *launcher,
                     self.chrome_path,
                     f"--remote-debugging-port={self.port}",
                     f"--user-data-dir={profile}",
-                    *self.launch_args,
+                    *extra,
                     "--no-first-run",
                     "--no-default-browser-check",
                     "about:blank",
@@ -377,11 +403,12 @@ class DebugChrome:
             if self.is_ready():
                 self._proc = proc
                 logger.info(
-                    "采集 Chrome 已启动 | pid={} | port={} | profile={} | 额外参数={}",
+                    "采集 Chrome 已启动 | pid={} | port={} | profile={} | 无窗口={} | 额外参数={}",
                     proc.pid,
                     self.port,
                     profile,
-                    self.launch_args or "无",
+                    self.headless,
+                    extra or "无",
                 )
                 return
             code = proc.poll()
@@ -458,6 +485,7 @@ def default_debug_chrome() -> DebugChrome:
         start_timeout_s=settings.collect_browser_start_timeout_s,
         launch_args=_split_args(settings.collect_browser_extra_args),
         launcher=_split_args(settings.collect_browser_launcher),
+        headless=settings.collect_browser_headless,
     )
 
 

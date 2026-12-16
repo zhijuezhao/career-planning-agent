@@ -136,6 +136,47 @@ def test_no_launcher_or_extra_args_by_default() -> None:
     assert "--no-sandbox" not in h.launches[0], "开发机不需要（也不应该）关掉浏览器沙箱"
 
 
+def test_headless_mode_adds_no_window_args_and_drops_launcher() -> None:
+    """用户要求（2026-12-15）：采集/登录都不能在桌面上弹窗。
+
+    headless=True 时由 DebugChrome 自己补 --headless=new（UA 不再带 HeadlessChrome），
+    并忽略 xvfb-run：有 headless 就不需要虚拟显示器，留着只会多起一个进程。
+    """
+    h = Harness()
+    chrome = h.chrome(
+        launch_args=["--no-sandbox"],
+        launcher=["xvfb-run", "-a"],
+        headless=True,
+    )
+
+    assert chrome.open() is True
+
+    args = h.launches[0]
+    assert args[0] == r"D:\fake\chrome.exe", "headless 时不套 launcher（xvfb 无意义）"
+    assert "--headless=new" in args, "无窗口：必须是新 headless（旧 headless 的 UA 会自报家门）"
+    assert "--window-size=1440,900" in args, "固定视口，否则风控按 800x600 部署布局"
+    assert "--disable-blink-features=AutomationControlled" in args, "去掉最容易被识别的自动化指纹"
+    assert "--no-sandbox" in args, "用户自己配的参数不能被吞掉"
+    assert args.count("--headless=new") == 1, "已经写过的 headless 参数不要重复加"
+
+
+def test_headless_can_be_switched_off_for_manual_debugging() -> None:
+    h = Harness()
+    chrome = h.chrome(launcher=["xvfb-run", "-a"], headless=False)
+
+    assert chrome.open() is True
+
+    assert h.launches[0][:2] == ["xvfb-run", "-a"], "关掉 headless 时 launcher 必须照旧生效"
+    assert "--headless=new" not in h.launches[0]
+
+
+def test_default_debug_chrome_is_headless() -> None:
+    """默认值必须是无窗口，否则用户桌面上会冒出 Chrome。"""
+    from app.config import Settings
+
+    assert Settings.model_fields["collect_browser_headless"].default is True
+
+
 def test_default_debug_chrome_reads_the_deployment_config(monkeypatch) -> None:
     from types import SimpleNamespace
 
@@ -146,6 +187,7 @@ def test_default_debug_chrome_reads_the_deployment_config(monkeypatch) -> None:
         collect_browser_start_timeout_s=20.0,
         collect_browser_extra_args="--no-sandbox --disable-dev-shm-usage --headless=new",
         collect_browser_launcher="",
+        collect_browser_headless=True,
     )
     monkeypatch.setattr(lifecycle, "get_settings", lambda: settings)
 
@@ -155,6 +197,7 @@ def test_default_debug_chrome_reads_the_deployment_config(monkeypatch) -> None:
     assert chrome.profile_dir == "/app/.chrome-profile-linux"
     assert chrome.launch_args == ["--no-sandbox", "--disable-dev-shm-usage", "--headless=new"]
     assert chrome.launcher == []
+    assert chrome.headless is True
 
 
 def test_argument_split_keeps_a_quoted_path_together() -> None:

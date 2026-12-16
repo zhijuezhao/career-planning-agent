@@ -27,6 +27,7 @@ from statistics import median
 from typing import Any
 
 from app.core.job_agent.levels import (
+    LEVEL_UNLIMITED,
     assign_levels,
     normalise_level,
     salary_bounds,
@@ -139,10 +140,14 @@ def group_raw_rows(
     rows: list[dict],
     *,
     titles: set[str] | None = None,
+    min_postings: int = 0,
 ) -> dict[tuple[str, str], list[dict]]:
     """按 `(归一化岗位名, 终裁等级)` 分组。
 
     ``titles`` 给定时只处理这些 `title_key`（用于"只重算本次导入碰到的岗位"）。
+    ``min_postings`` 给定时做一次**小组合并**：同一岗位名下不足门槛的等级组
+    合并进「不限」，避免"8 条被等级拆成 4+4、两组都不到 5 条、永远出不了画像"
+    （2026-12-16 用户要求：只要岗位总量 ≥ 门槛就聚合，别卡在永远凑不满上）。
 
     等级由 `levels.assign_levels()` 统一算出（规则 C + 文本依据 + ≥3 终裁），
     所以分组结果与"画像落到哪一条"完全一致 —— 两处各算一遍必然漂移。
@@ -176,7 +181,44 @@ def group_raw_rows(
         enriched["_group_level"] = group_level
         enriched["_level_basis"] = level_info["level_basis"]
         groups.setdefault((title_key, group_level), []).append(enriched)
+    if min_postings and min_postings > 1:
+        groups = _merge_small_groups(groups, min_postings)
     return groups
+
+
+def _merge_small_groups(
+    groups: dict[tuple[str, str], list[dict]],
+    min_postings: int,
+) -> dict[tuple[str, str], list[dict]]:
+    """同一岗位名下不足门槛的等级组 → 合并进 `(title_key, 不限)` 一组。
+
+    规则（逐个岗位名处理）：
+
+    * 条数 ≥ 门槛的等级组：**原样保留**（初级/中级/高级各自成画像，不合并、不切批）；
+    * 其余零散组（不管原来是什么等级）全部并进「不限」这一组，总量够门槛就照常聚合，
+      不够就留在池子里由配额补采继续凑 —— 每个落下来的组要么能聚合，要么缺口一目了然。
+    """
+    by_title: dict[str, list[tuple[str, list[dict]]]] = {}
+    for (title_key, level), group_rows in groups.items():
+        by_title.setdefault(title_key, []).append((level, group_rows))
+
+    merged: dict[tuple[str, str], list[dict]] = {}
+    for title_key, parts in by_title.items():
+        leftovers: list[dict] = []
+        for level, group_rows in parts:
+            if level == LEVEL_UNLIMITED or len(group_rows) >= min_postings:
+                # 「不限」组本身就兜底，直接留在原地（下面继续往里并零散组）
+                merged.setdefault((title_key, level), []).extend(group_rows)
+            else:
+                leftovers.extend(group_rows)
+        if leftovers:
+            bucket = merged.setdefault((title_key, LEVEL_UNLIMITED), [])
+            for row in leftovers:
+                item = dict(row)
+                item["_group_level"] = LEVEL_UNLIMITED
+                item["_level_basis"] = f"{item.get('_level_basis') or ''}；零散组并入「不限」".lstrip("；")
+                bucket.append(item)
+    return merged
 
 
 def _compact_json(value: Any) -> str:

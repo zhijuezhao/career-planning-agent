@@ -190,28 +190,73 @@ JS_EXTRACT_DETAIL = """
 })()
 """
 
-#: 风控体检：先看结构性证据（验证码元素 / 地址），再看文字；
-#: `hasExpectedContent` 保证"正常页面上出现'验证码登录'这类字眼"不会被误判。
-JS_DETECT_RISK = """
+#: 风控体检（2026-12-16 重写）：先看结构证据（是否被跳到登录页 / 登录弹层 / 验证码元素），
+#: 再看文字。文字证据只在"页面没有正常内容"时才采信，避免正常页面上出现"验证码登录"被误判。
+#:
+#: 为什么要在脚本里先判 URL：以前只有脚本报出 captcha 才去查地址栏，登录页要是没出现
+#: "验证码"字样（或者登录框是盖在列表上的弹层、地址栏根本没变），就会一路读空列表
+#: 当成"没有岗位"——既不弹窗也不报错，任务静默 0 条，看着就像卡死了。
+JS_DETECT_RISK = r"""
 (() => {
-    // 风控体检：结构证据优先，文字证据兜底
     const text = ((document.body && document.body.innerText) || '').slice(0, 10000);
     const url = String(location.href || '');
+    const path = String(location.pathname || '');
     const title = String(document.title || '');
     const hasExpectedContent = Boolean(document.querySelector(
-        '.job-card-wrap, .job-sec-text, .job-detail, .job-primary, .info-primary'
+        '.job-card-wrap, .job-sec-text, .job-detail, .job-primary, .info-primary, .job-list-box'
     ));
+    const visible = (el) => {
+        if (!el) return false;
+        if (el.getClientRects && el.getClientRects().length === 0) return false;
+        const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+        return !style || (style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0');
+    };
+    const firstVisible = (selectors) => {
+        for (const sel of selectors) {
+            let nodes = [];
+            try { nodes = Array.from(document.querySelectorAll(sel)); } catch (e) { continue; }
+            for (const node of nodes) { if (visible(node)) return sel; }
+        }
+        return '';
+    };
 
-    const captchaEl = document.querySelector(
-        '.geetest_panel, [class*="captcha"], [id*="captcha"], iframe[src*="captcha"], iframe[src*="verify"]'
-    );
-    if (captchaEl) {
+    // 1) 登录墙：未登录时 BOSS 把搜索页跳到 /web/user/...（地址栏证据最硬）
+    if (path === '/web/user' || path.indexOf('/web/user/') === 0) {
+        return {risk: 'login_required', evidence: 'login_url'};
+    }
+    // 2) 登录弹层：搜索页地址没变，但盖了一层登录框（只看可见元素，隐藏的模板不算）
+    const loginSel = firstVisible([
+        '.login-dialog', '.boss-login-dialog', '.login-register-dialog',
+        '.login-form-wrap', '.sign-form-wrap', '[class*="login-dialog"]',
+        '.dialog-wrap .sign-form', '.sign-in-wrap', '.login-box', '.boss-login',
+        '[class*="sign-in-container"]', 'iframe[src*="login.zhipin"]',
+    ]);
+    if (loginSel) {
+        return {risk: 'login_required', evidence: 'login_dialog'};
+    }
+
+    // 3) 验证码 / 安全验证（滑块、点选、geetest、云盾、极验风控页…）
+    const captchaSel = firstVisible([
+        '.geetest_panel', '.geetest_popup_box', '.geetest_holder', '.geetest_mask', '.geetest_box',
+        '[class*="captcha"]', '[id*="captcha"]',
+        'iframe[src*="captcha"]', 'iframe[src*="verify"]', 'iframe[src*="geetest"]', 'iframe[src*="yidun"]',
+        '.verify-wrap', '.verify-box', '.security-verify', '.slider-verify', '.verify-slider',
+        '.verify-img-panel', '.verify-move-block', '.captcha-wrap', '.sec-verify', '.boss-verify',
+        '.yidun', '.yidun_popup', '.yidun_panel', '.yidun_intellisense',
+        '.nc-container', '.nc_wrapper', '#nc_1_wrapper',
+    ]);
+    if (captchaSel) {
         return {risk: 'captcha', evidence: 'captcha_element'};
     }
     if (/captcha|security-check|\\/verify/i.test(url)) {
         return {risk: 'captcha', evidence: 'captcha_url'};
     }
+    // 强文字证据：这些说法几乎只在验证码/人机验证页出现，哪怕页面还残留着正常内容也要判。
+    if (/请完成(?:安全|人机|下方)?验证|拖动滑块完成验证|按住滑块|点击按钮开始验证|请完成下方验证/.test(text)) {
+        return {risk: 'captcha', evidence: 'captcha_text_strong'};
+    }
 
+    // 4) 封禁/拦截类地址 + 标题
     const parsed = new URL(url);
     const blockedPath = /(?:^|\\/)(?:403|forbidden|access-denied)(?:\\/|$)/i.test(parsed.pathname);
     const blockedStatus = Array.from(parsed.searchParams).some(([key, value]) =>
@@ -221,21 +266,35 @@ JS_DETECT_RISK = """
     if (blockedPath || blockedStatus) {
         return {risk: 'blocked', evidence: 'blocked_url'};
     }
-    if (/^(?:403(?:\\s+forbidden)?|forbidden|access denied|访问被拒绝|账号异常|账号受限)/i.test(title.trim())) {
+    const headTitle = title.trim();
+    if (/账号异常|账号受限|账号被封|账号已被封|帐号异常|帐号受限|账号存在风险|账号被限制|账号被冻结/.test(headTitle)) {
+        return {risk: 'account_risk', evidence: 'account_risk_title'};
+    }
+    if (/^(?:403(?:\\s+forbidden)?|forbidden|access denied|访问被拒绝)/i.test(headTitle)) {
         return {risk: 'blocked', evidence: 'blocked_title'};
     }
 
-    if (!hasExpectedContent && /验证码|安全验证|完成验证/.test(text)) {
+    // 5) 文字证据：只有页面没有正常内容时才采信
+    if (!hasExpectedContent && /验证码|安全验证|访问验证|完成验证|滑动验证|拖动滑块/.test(text)) {
         return {risk: 'captcha', evidence: 'captcha_page'};
+    }
+    if (!hasExpectedContent && /账号异常|账号受限|账号被封|账号存在风险|解锁账号/.test(text)) {
+        return {risk: 'account_risk', evidence: 'account_risk_page'};
     }
     if (!hasExpectedContent && /(?:^|\\n)\\s*403(?:\\s+forbidden)?\\s*(?:\\n|$)/i.test(text)) {
         return {risk: 'blocked', evidence: 'blocked_page'};
     }
-    if (!hasExpectedContent && /访问被拒绝|账号异常|账号受限/i.test(text)) {
+    if (!hasExpectedContent && /访问被拒绝/.test(text)) {
         return {risk: 'blocked', evidence: 'blocked_page'};
     }
-    if (!hasExpectedContent && /操作频繁|访问频繁|请求频繁|稍后再试|频率限制/.test(text)) {
+    if (
+        !hasExpectedContent
+        && /操作频繁|访问频繁|请求频繁|操作过于频繁|稍后再试|频率限制|访问人数过多|系统繁忙/.test(text)
+    ) {
         return {risk: 'rate_limit', evidence: 'rate_limit_page'};
+    }
+    if (!hasExpectedContent && /请先登录|请重新登录|登录已失效|登录已过期/.test(text)) {
+        return {risk: 'login_required', evidence: 'login_text'};
     }
     return {risk: null};
 })()
