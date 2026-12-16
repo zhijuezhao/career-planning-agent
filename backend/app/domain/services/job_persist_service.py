@@ -111,6 +111,8 @@ async def write_raw_job(session: AsyncSession, data: dict) -> JobRawData:
         source=data.get("source", "import"),
         is_active=data.get("is_active", True),
         task_id=data.get("task_id"),
+        # 岗位树：招聘行归属的细分岗位族（从暂存行带过来；可空）
+        family_id=data.get("family_id"),
         industry_code=data.get("industry_code"),
         collector=data.get("collector"),
         source_domain=data.get("source_domain"),
@@ -259,6 +261,9 @@ async def upsert_job_profile(session: AsyncSession, data: dict) -> tuple[JobProf
         # 不该把上一次富化拿到的来源与统计抹掉。
         existing.source_url = _pick(data, "source_url", existing.source_url)
         existing.enrich_stats = _pick(data, "enrich_stats", existing.enrich_stats)
+        # 岗位树：补齐画像归属的细分族（大类汇总画像的 node_type='category' 绝不被改回细分）
+        if data.get("family_id") and existing.node_type != "category":
+            existing.family_id = data["family_id"]
         # B4（2026-10-03）：综合卡与薪资统计（聚合阶段的产物）。
         # 空值不覆盖：一次"只有少量招聘的岗位"不该把上次综合出来的整张卡抹掉。
         existing.salary_stats = _pick(data, "salary_stats", existing.salary_stats)
@@ -286,6 +291,9 @@ async def upsert_job_profile(session: AsyncSession, data: dict) -> tuple[JobProf
             # B4（2026-10-03）：聚合阶段的产物 —— 薪资统计与可审计的综合画像卡
             salary_stats=data.get("salary_stats"),
             aggregate_card=data.get("aggregate_card"),
+            # 岗位树：这个画像是「大类汇总」还是「细分」，属于哪个岗位族
+            family_id=data.get("family_id"),
+            node_type=data.get("node_type") or "specialty",
             # ⚠️ 不写 `company_id`：岗位是角色级的，公司归属全在 `job_company_links`。
             #    该列已由任务 3 从表上删除，留着只会造成"两个真相来源"。
         )

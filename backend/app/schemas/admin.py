@@ -87,6 +87,10 @@ class AdminUserStats(BaseModel):
 class JobProfileResponse(BaseModel):
     id: int
     title: str
+    # 岗位二级树：category=大类汇总画像 / specialty=细分画像；归属的岗位族
+    node_type: str = "specialty"
+    family_id: int | None = None
+    parent_id: int | None = None
     industry: str | None
     level: str | None
     # JSONB 实际允许两种形状：画像结构（dict，含 tags/education 等）或提取器直接给的技能数组

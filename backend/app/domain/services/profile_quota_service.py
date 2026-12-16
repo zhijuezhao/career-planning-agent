@@ -19,12 +19,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
+from loguru import logger
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.core.job_agent.aggregate import display_title, group_raw_rows
 from app.core.job_agent.collect.types import CollectTarget
+from app.core.job_agent.family_match import build_family_index, group_family_id
 from app.domain.models.job import JobRawData
 
 __all__ = [
@@ -33,6 +35,17 @@ __all__ = [
     "shortage_report",
     "staging_row_to_pool_row",
 ]
+
+
+async def load_family_index_safe(session: AsyncSession) -> dict:
+    """读全量细分族索引；读失败（表还没迁移/测试空会话）就退化成空索引，不影响算缺口。"""
+    from app.domain.services.job_industry_service import load_family_index
+
+    try:
+        return await load_family_index(session)
+    except Exception as exc:  # noqa: BLE001 - 归口是增强，不该让配额计算崩
+        logger.warning("Load family index failed, fallback to title grouping | error={}", exc)
+        return build_family_index([])
 
 
 def staging_row_to_pool_row(row: Any) -> dict[str, Any]:
@@ -52,6 +65,8 @@ def staging_row_to_pool_row(row: Any) -> dict[str, Any]:
         "requirements": row.requirements,
         "payload": payload,
         "source_url": row.source_url,
+        # 岗位树：暂存行归属的细分族（采样里带着它，缺口才能按族算）
+        "family_id": getattr(row, "family_id", None),
     }
 
 
@@ -60,6 +75,7 @@ async def collect_pool_rows(
     *,
     pending_rows: Iterable[dict[str, Any]] | None = None,
     titles: set[str] | None = None,
+    family_index: dict | None = None,
 ) -> list[dict[str, Any]]:
     """拼出"这个池子里现在有多少条可用招聘"。
 
@@ -90,20 +106,31 @@ async def collect_pool_rows(
             "requirements": row.requirements,
             "payload": row.payload or {},
             "source_url": row.source_url,
+            "family_id": row.family_id,
         }
         for row in result.scalars().all()
     ]
     rows.extend(dict(item) for item in (pending_rows or []))
     if titles is not None:
-        rows = group_filter(rows, titles)
+        if family_index is None:
+            family_index = await load_family_index_safe(session)
+        rows = group_filter(rows, titles, family_index=family_index)
     return rows
 
 
-def group_filter(rows: list[dict[str, Any]], titles: set[str]) -> list[dict[str, Any]]:
-    """按 `title_key` 过滤（分组要过一次 `assign_levels`，不能直接比 title）。"""
+def group_filter(
+    rows: list[dict[str, Any]],
+    titles: set[str],
+    *,
+    family_index: dict | None = None,
+) -> list[dict[str, Any]]:
+    """按 `title_key` 过滤（分组要过一次 `assign_levels`，不能直接比 title）。
+
+    带 `family_index` 时：岗位族名或原始岗位名任一命中都保留（与聚合过滤口径一致）。
+    """
     if not titles:
         return rows
-    groups = group_raw_rows(rows, titles=titles)
+    groups = group_raw_rows(rows, titles=titles, family_index=family_index)
     kept: list[dict[str, Any]] = []
     for group_rows in groups.values():
         kept.extend(group_rows)
@@ -138,15 +165,22 @@ async def shortage_report(
     )
     threshold = max(1, threshold)
 
-    rows = await collect_pool_rows(session, pending_rows=pending_rows, titles=titles)
-    # 与聚合侧同一套分组规则（含小组合并）：缺口必须和"聚合时看得见的分组"一一对应，
-    # 否则会出现"缺口说够了、聚合却没做"或反过来。
-    groups = group_raw_rows(rows, titles=titles, min_postings=threshold)
+    family_index = await load_family_index_safe(session)
+    rows = await collect_pool_rows(
+        session, pending_rows=pending_rows, titles=titles, family_index=family_index
+    )
+    # 与聚合侧同一套分组规则（含小组合并 + 岗位族归口）：
+    # 缺口必须和"聚合时看得见的分组"一一对应，否则会出现"缺口说够了、聚合却没做"或反过来。
+    groups = group_raw_rows(
+        rows, titles=titles, min_postings=threshold, family_index=family_index
+    )
     items: list[dict[str, Any]] = []
     for (title_key, level), group_rows in sorted(groups.items()):
         if not group_rows:
             continue
         have = len(group_rows)
+        family_id = group_family_id(group_rows)
+        family = family_index["by_id"].get(family_id) if family_id is not None else None
         items.append(
             {
                 "title_key": title_key,
@@ -154,6 +188,9 @@ async def shortage_report(
                 "level": level,
                 "have": have,
                 "need": max(0, threshold - have),
+                # 补采时保住归属：知道缺的是哪个细分族，下一轮补回来的仍归它
+                "family_id": family_id,
+                "aliases": list(family["aliases"]) if family else [],
             }
         )
     items.sort(key=lambda item: (-int(item["need"]), str(item["title"])))
@@ -217,6 +254,9 @@ def build_fill_targets(
                 task_id=task_id,
                 industry_code=industry_code or "",
                 title=str(item.get("title") or item.get("title_key") or "").strip(),
+                # 缺口属于某个细分族时，把族 id 和别名带进补采目标：补回来的样本仍归这个族
+                family_id=item.get("family_id"),
+                aliases=list(item.get("aliases") or []),
                 city=city or "全国",
                 max_items=max(1, want),
                 max_pages=max(1, max_pages),

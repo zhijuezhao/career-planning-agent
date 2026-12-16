@@ -122,6 +122,11 @@ class JobRawData(Base):
     task_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("agent_tasks.id", ondelete="SET NULL")
     )
+    # 岗位树（2026-12-16）：这条招聘归属的细分岗位族（采集时来自暂存行；
+    # 为空时聚合阶段按岗位名/别名兜底归口）
+    family_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("job_families.id", ondelete="SET NULL"), nullable=True
+    )
     title_key: Mapped[str | None] = mapped_column(
         String(200), Computed(_TITLE_KEY_EXPR, persisted=True)
     )

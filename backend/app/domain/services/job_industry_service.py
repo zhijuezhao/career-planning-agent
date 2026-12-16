@@ -94,6 +94,14 @@ async def delete_industry(session: AsyncSession, code: str) -> IndustryTaxonomy:
     return row
 
 
+async def load_family_index(session: AsyncSession) -> dict:
+    """全量细分岗位族索引（`by_id` / `by_key` / `by_alias`），供聚合/配额归口用。"""
+    from app.core.job_agent.family_match import build_family_index
+
+    rows = await list_families(session, level=2, include_inactive=True)
+    return build_family_index(rows)
+
+
 async def list_families(
     session: AsyncSession,
     *,
@@ -316,6 +324,7 @@ __all__ = [
     "generate_families",
     "list_families",
     "list_industries",
+    "load_family_index",
     "update_family",
     "update_industry",
 ]

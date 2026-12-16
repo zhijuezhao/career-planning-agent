@@ -12,13 +12,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.admin.auth import require_admin
 from app.core.job_agent.collect.browser.login import read_login_state, request_host_login
 from app.domain.models.user import User
-from app.domain.services import collect_service, job_industry_service, job_tree_service, review_jobs
+from app.domain.services import (
+    collect_service,
+    job_category_service,
+    job_industry_service,
+    job_tree_service,
+    review_jobs,
+)
 from app.domain.services.job_tree_service import FamilyClassifyError
 from app.infrastructure.database import get_db
 from app.schemas.collect import (
     AutoClassifyRequest,
     AutoClassifyResponse,
     BulkApproveRequest,
+    CategoryRollupRequest,
+    CategoryRollupResponse,
     FamilyCreate,
     FamilyListResponse,
     FamilyResponse,
@@ -141,6 +149,24 @@ async def auto_classify_families(
         await db.rollback()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return AutoClassifyResponse(**result)
+
+
+@router.post("/families/rollup", response_model=CategoryRollupResponse)
+async def rollup_category_profiles(
+    data: CategoryRollupRequest,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """重算大类汇总画像（由子细分画像确定性汇总；顺带回填存量画像的细分族归属）。"""
+    try:
+        stats = await job_category_service.rollup_categories(
+            db, industry_code=data.industry_code or None
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    return CategoryRollupResponse(**stats)
 
 
 @router.get("/families", response_model=FamilyListResponse)

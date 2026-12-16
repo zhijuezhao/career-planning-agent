@@ -365,7 +365,14 @@ onMounted(async () => {
 
       <el-table v-loading="loading" :data="tableData" stripe>
         <el-table-column prop="id" label="ID" width="56" />
-        <el-table-column prop="title" label="岗位名称" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="title" label="岗位名称" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span>{{ row.title }}</span>
+            <el-tag v-if="row.node_type === 'category'" size="small" type="warning" class="cat-tag">
+              大类汇总
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="公司" min-width="150" show-overflow-tooltip>
           <template #default="{ row }">
             <div class="company-cell">
@@ -607,6 +614,9 @@ onMounted(async () => {
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+.cat-tag {
+  margin-left: 6px;
 }
 .company-cell :deep(.el-button) {
   height: 20px;

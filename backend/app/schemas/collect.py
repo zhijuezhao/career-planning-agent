@@ -112,6 +112,21 @@ class AutoClassifyRequest(BaseModel):
     industry_code: str = Field(..., max_length=64)
 
 
+class CategoryRollupRequest(BaseModel):
+    """重算大类汇总画像（不传行业 = 全部大类）。"""
+
+    industry_code: str | None = Field(None, max_length=64)
+
+
+class CategoryRollupResponse(BaseModel):
+    categories: int = 0
+    rolled: int = 0
+    skipped: int = 0
+    linked_profiles: int = 0
+    backfilled_family_ids: int = 0
+    skipped_reasons: list[str] = Field(default_factory=list)
+
+
 class AutoClassifyResponse(BaseModel):
     created_categories: int
     assigned: int
@@ -143,6 +158,8 @@ __all__ = [
     "AutoClassifyRequest",
     "AutoClassifyResponse",
     "BulkApproveRequest",
+    "CategoryRollupRequest",
+    "CategoryRollupResponse",
     "FamilyCreate",
     "FamilyListResponse",
     "FamilyResponse",

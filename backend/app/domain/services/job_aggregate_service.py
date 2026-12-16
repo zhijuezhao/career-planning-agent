@@ -38,6 +38,7 @@ from app.core.job_agent.aggregate import (
     display_title,
     group_raw_rows,
 )
+from app.core.job_agent.family_match import group_family_id
 from app.core.job_agent.levels import LEVEL_UNLIMITED
 from app.core.job_agent.tools.job_aggregator import job_aggregator
 from app.core.job_agent.tools.portrait_builder import portrait_builder
@@ -50,6 +51,7 @@ from app.core.skills import (
 from app.domain.models.collect import IndustryTaxonomy, JobProfileIndustry
 from app.domain.models.job import JobRawData
 from app.domain.services.company_service import link_job_company, upsert_company
+from app.domain.services.job_industry_service import load_family_index
 from app.domain.services.job_persist_service import upsert_job_profile
 
 __all__ = ["AGGREGATE_PROMPT_VERSION", "aggregate_roles", "raw_row_to_dict"]
@@ -72,6 +74,9 @@ def raw_row_to_dict(row: JobRawData) -> dict[str, Any]:
         "description": row.description,
         "requirements": row.requirements,
         "payload": row.payload or {},
+        "source": row.source,
+        "collector": row.collector,
+        "family_id": row.family_id,
     }
 
 
@@ -131,9 +136,12 @@ async def aggregate_roles(
     """
     started = time.monotonic()
     rows = await _load_raw_rows(session)
-    # 传入 min_postings 做小组合并：同一岗位被等级拆散后总量够门槛的，并进「不限」照常聚合，
-    # 避免"4+4 两组都不够 5 条 → 永远不出画像"（用户 2026-12-16）。
-    groups = group_raw_rows(rows, titles=titles, min_postings=min_postings)
+    # 岗位二级树第二步：命中细分岗位族的行按岗位族归口分组（Web前端 / 别名写法 凑同一组），
+    # 没命中的行仍按原岗位名分组；`min_postings` 负责小组合并（≥ 门槛即聚合）。
+    family_index = await load_family_index(session)
+    groups = group_raw_rows(
+        rows, titles=titles, min_postings=min_postings, family_index=family_index
+    )
 
     stats: dict[str, Any] = {
         "groups": len(groups),
@@ -147,7 +155,9 @@ async def aggregate_roles(
         "embedded": 0,
         "dry_run": dry_run,
         "prompt_version": AGGREGATE_PROMPT_VERSION,
+        "rolled_categories": {},
     }
+    affected_family_ids: set[int] = set()
 
 # ── 阶段 A：先算出"每组要问 LLM 什么"（纯计算，不碰 DB）─────────────────
     eligible: list[dict[str, Any]] = []
@@ -167,7 +177,9 @@ async def aggregate_roles(
             {
                 "title_key": title_key,
                 "level": level,
+                "family_id": group_family_id(group_rows),
                 "group_rows": group_rows,
+                # 归口到细分族时，`display_title` 返回岗位族名；否则仍是原始岗位名众数
                 "role": display_title(group_rows) or title_key,
                 "group_input": build_group_input(group_rows),
                 "salary_stats": compute_salary_stats(group_rows),
@@ -279,10 +291,12 @@ async def aggregate_roles(
 
         embedded = False
         if not dry_run:
+            family_id = item.get("family_id")
             embedded = await _upsert_group(
                 session,
                 title=role,
                 level=level,
+                family_id=family_id,
                 salary_stats=salary_stats,
                 card=card,
                 card_payload=card_payload,
@@ -294,11 +308,33 @@ async def aggregate_roles(
             )
             if embedded:
                 stats["embedded"] += 1
+            if family_id is not None:
+                affected_family_ids.add(int(family_id))
 
         stats["ok"] += 1
         if not portrait.get("portrait_ok", True):
             stats.setdefault("portrait_failed", 0)
             stats["portrait_failed"] += 1
+
+    # ── 阶段 D：大类汇总画像 ───────────────────────────────────────────────────
+    # 细分画像有新产出/更新后，把它所属「大类」的汇总画像重算一遍（确定性汇总，不调 LLM）。
+    # 只重算本次碰到的大类，不动别的；失败不影响已经落好的细分画像。
+    if not dry_run and affected_family_ids:
+        category_ids = {
+            int(family_index["by_id"][fid]["parent_id"])
+            for fid in affected_family_ids
+            if fid in family_index["by_id"] and family_index["by_id"][fid].get("parent_id")
+        }
+        if category_ids:
+            try:
+                from app.domain.services.job_category_service import rollup_categories
+
+                stats["rolled_categories"] = await rollup_categories(
+                    session, category_family_ids=category_ids
+                )
+            except Exception as exc:  # noqa: BLE001 - 大类汇总失败不拖垮细分聚合
+                logger.warning("Category rollup failed | categories={} | error={}", category_ids, exc)
+                stats["rolled_categories"] = {"error": str(exc)[:200]}
 
     if not dry_run:
         await session.commit()
@@ -321,6 +357,7 @@ async def _upsert_group(
     *,
     title: str,
     level: str,
+    family_id: int | None = None,
     salary_stats: dict,
     card: dict,
     card_payload: dict,
@@ -349,6 +386,9 @@ async def _upsert_group(
     data: dict[str, Any] = {
         "title": title,
         "level": level if level else LEVEL_UNLIMITED,
+        # 岗位二级树：细分画像挂在所属细分族下面（没命中岗位族时为 None，仍按岗位名成画像）
+        "family_id": family_id,
+        "node_type": "specialty",
         # 薪资主值按用户 2026-12-08 硬规则取**中位数**，包络/原文留在 salary_stats
         "salary": salary_stats.get("median") or salary_stats.get("envelope"),
         "salary_stats": salary_stats,

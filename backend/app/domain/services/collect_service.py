@@ -133,6 +133,8 @@ def _row_data(row: CollectStaging, source: str) -> dict:
         "source_url": row.source_url,
         "source_domain": row.source_domain,
         "task_id": row.task_id,
+        # 岗位树：招聘归属的细分岗位族（采集目标是岗位族时暂存行就带着它）
+        "family_id": row.family_id,
         "collector": "collect",
         "posted_at": row.posted_at,
         "salary_min_monthly": row.salary_min_monthly,

@@ -277,12 +277,25 @@ class JobCollectWorkflow:
         """
         titles = [target.title for target in original_targets if target.title]
         result = await self.ctx.session.execute(
-            select(CollectStaging.title).where(
+            select(CollectStaging.title, CollectStaging.family_id).where(
                 CollectStaging.task_id == self.ctx.task.id,
                 CollectStaging.title.is_not(None),
             )
         )
-        titles += [title for title in result.scalars().all() if title]
+        staging_rows = result.all()
+        titles += [title for title, _fid in staging_rows if title]
+        # 岗位二级树：采的是细分岗位族时，缺口按**岗位族名**分组——
+        # 所以把目标/暂存行归属的族名也加进过滤集合，否则族名不在里面会漏算。
+        family_ids = {
+            int(fid)
+            for fid in ([getattr(t, "family_id", None) for t in original_targets] + [fid for _t, fid in staging_rows])
+            if fid is not None
+        }
+        if family_ids:
+            fam_rows = await self.ctx.session.execute(
+                select(JobFamily.title_key).where(JobFamily.id.in_(family_ids))
+            )
+            titles += [str(key) for key in fam_rows.scalars().all() if key]
         cleaned = [str(title).strip() for title in titles if str(title).strip()]
         if not cleaned:
             return set()

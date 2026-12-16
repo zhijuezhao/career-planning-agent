@@ -26,6 +26,7 @@ from collections import Counter
 from statistics import median
 from typing import Any
 
+from app.core.job_agent.family_match import family_for_row
 from app.core.job_agent.levels import (
     LEVEL_UNLIMITED,
     assign_levels,
@@ -141,13 +142,17 @@ def group_raw_rows(
     *,
     titles: set[str] | None = None,
     min_postings: int = 0,
+    family_index: dict | None = None,
 ) -> dict[tuple[str, str], list[dict]]:
-    """按 `(归一化岗位名, 终裁等级)` 分组。
+    """按 `(岗位名或细分族, 终裁等级)` 分组。
 
     ``titles`` 给定时只处理这些 `title_key`（用于"只重算本次导入碰到的岗位"）。
     ``min_postings`` 给定时做一次**小组合并**：同一岗位名下不足门槛的等级组
     合并进「不限」，避免"8 条被等级拆成 4+4、两组都不到 5 条、永远出不了画像"
     （2026-12-16 用户要求：只要岗位总量 ≥ 门槛就聚合，别卡在永远凑不满上）。
+    ``family_index`` 给定时（岗位二级树第二步）：命中细分岗位族的行按**岗位族**
+    归口分组（分组键 = 族的 title_key），不同写法/别名凑同一个 5 条；
+    没命中的行仍按原岗位名分组。
 
     等级由 `levels.assign_levels()` 统一算出（规则 C + 文本依据 + ≥3 终裁），
     所以分组结果与"画像落到哪一条"完全一致 —— 两处各算一遍必然漂移。
@@ -170,17 +175,22 @@ def group_raw_rows(
 
     groups: dict[tuple[str, str], list[dict]] = {}
     for row, level_info in zip(rows, levels):
-        title_key = level_info["title_key"]
-        if not title_key:
+        raw_title_key = level_info["title_key"]
+        if not raw_title_key:
             continue
-        if titles is not None and title_key not in titles:
+        family = family_for_row(row, family_index) if family_index else None
+        group_key = family["title_key"] if family else raw_title_key
+        # 过滤口径：调用方给的是原始岗位名或岗位族名，任一命中都算本次相关
+        if titles is not None and raw_title_key not in titles and group_key not in titles:
             continue
         group_level = normalise_level(level_info["group_level"])
         enriched = dict(row)
         enriched["_level"] = level_info["level"]
         enriched["_group_level"] = group_level
         enriched["_level_basis"] = level_info["level_basis"]
-        groups.setdefault((title_key, group_level), []).append(enriched)
+        enriched["_family_id"] = family["id"] if family else None
+        enriched["_family_title"] = family["title"] if family else None
+        groups.setdefault((group_key, group_level), []).append(enriched)
     if min_postings and min_postings > 1:
         groups = _merge_small_groups(groups, min_postings)
     return groups
@@ -336,7 +346,16 @@ def display_title(group_rows: list[dict]) -> str:
     为什么要它：分组键是**归一化**后的 `title_key`（小写、空白折叠），
     直接写进 `job_profiles.title` 会变成 `java`、`app推广` 这种难看形式。
     用户明确要求「岗位名不补全」—— 那就照抄表格里的原始写法，取众数最稳。
+    岗位树归口后：整组挂在同一个细分岗位族下时，以**岗位族名**为准
+    （画像属于这个族，标题跟着族走，否则「Web前端族」的画像会叫成某个变体）。
     """
+    family_titles = Counter(
+        str(row.get("_family_title")).strip()
+        for row in group_rows
+        if row.get("_family_title")
+    )
+    if family_titles:
+        return family_titles.most_common(1)[0][0]
     titles = Counter(
         str(_row_field(row, "title")).strip()
         for row in group_rows
