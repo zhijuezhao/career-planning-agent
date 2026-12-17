@@ -1,17 +1,18 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import ElementPlus, { ElMessage } from 'element-plus'
-import zhCn from 'element-plus/es/locale/lang/zh-cn'
+import { ElMessage } from 'element-plus'
+// 模板里的 el-* 组件由 unplugin-vue-components 按需引入；样式仍统一走官方全量样式，
+// 保证它先落地，后面的 theme.css 覆盖变量/组件样式时顺序不变。
 import 'element-plus/dist/index.css'
 import './styles/theme.css'
-import * as ElementPlusIconsVue from '@element-plus/icons-vue'
+import { globalIcons } from './icons'
 
 import App from './App.vue'
 import router from './router'
 
 const app = createApp(App)
 
-for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
+for (const [key, component] of Object.entries(globalIcons)) {
   app.component(key, component)
 }
 
@@ -36,7 +37,4 @@ window.addEventListener('unhandledrejection', (event) => reportUnhandled(event.r
 
 app.use(createPinia())
 app.use(router)
-// 中文语言包：分页「Total 1」、日期面板、空状态等默认英文，统一成中文
-app.use(ElementPlus, { locale: zhCn })
-
 app.mount('#app')

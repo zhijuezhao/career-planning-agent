@@ -1,9 +1,21 @@
 import vue from '@vitejs/plugin-vue'
+import Components from 'unplugin-vue-components/vite'
+import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import { defineConfig } from 'vite'
 import path from 'node:path'
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    Components({
+      // 不生成 components.d.ts：表格 slot 的强类型会暴露存量页面的 DefaultRow 类型债，
+      // 先保持原有 vue-tsc 校验口径，后续单独清理类型时再开启。
+      dts: false,
+      dirs: [],
+      // 样式已在 main.ts 全量引入，这里只负责组件按需 JS 与类型声明
+      resolvers: [ElementPlusResolver({ importStyle: false })],
+    }),
+  ],
   base: '/admin/',
   resolve: {
     alias: {

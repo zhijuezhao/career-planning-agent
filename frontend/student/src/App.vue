@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
+import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import AppBackground from '@/components/AppBackground.vue'
 import { useUserStore } from '@/stores/user'
 
@@ -12,6 +13,8 @@ onMounted(() => {
 </script>
 
 <template>
-  <AppBackground />
-  <router-view />
+  <el-config-provider :locale="zhCn">
+    <AppBackground />
+    <router-view />
+  </el-config-provider>
 </template>
