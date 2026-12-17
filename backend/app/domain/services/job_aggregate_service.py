@@ -74,9 +74,9 @@ def raw_row_to_dict(row: JobRawData) -> dict[str, Any]:
         "description": row.description,
         "requirements": row.requirements,
         "payload": row.payload or {},
-        "source": row.source,
-        "collector": row.collector,
-        "family_id": row.family_id,
+        "source": getattr(row, "source", None),
+        "collector": getattr(row, "collector", None),
+        "family_id": getattr(row, "family_id", None),
     }
 
 

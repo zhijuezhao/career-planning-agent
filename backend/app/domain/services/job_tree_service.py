@@ -20,7 +20,7 @@ import re
 from typing import Any, Iterable
 
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dedup_keys import normalise_title
@@ -160,26 +160,60 @@ def build_family_tree(
 
 
 async def _load_profile_counts(
-    session: AsyncSession, industry_code: str
+    session: AsyncSession, families: list[Any]
 ) -> tuple[dict[int, int], dict[str, int], set[int]]:
+    """只统计本行业岗位族相关的画像，并在 SQL 侧按 (family_id, title_key, node_type) 聚合。
+
+    旧实现每次把全表 `job_profiles` 三列拉回 Python 逐行累加；岗位画像变多后
+    每次打开岗位树都会全表扫描 + 搬运。现在只查本行业岗位族 id / 标题 / 别名
+    命中的行，且聚合后每组只返回一行（查询次数仍为 1）。
+    """
+    family_ids: set[int] = set()
+    keys: set[str] = set()
+    for family in families:
+        fid = _row_get(family, "id")
+        if fid is not None:
+            family_ids.add(int(fid))
+        title_key = _row_get(family, "title_key")
+        if title_key:
+            keys.add(str(title_key))
+        for alias in _row_get(family, "aliases") or []:
+            if alias:
+                keys.add(normalise_title(str(alias)))
+    if not family_ids and not keys:
+        return {}, {}, set()
+
+    conditions = []
+    if family_ids:
+        conditions.append(JobProfile.family_id.in_(family_ids))
+    if keys:
+        conditions.append(JobProfile.title_key.in_(keys))
     rows = (
         await session.execute(
-            select(JobProfile.family_id, JobProfile.title_key, JobProfile.node_type)
+            select(
+                JobProfile.family_id,
+                JobProfile.title_key,
+                JobProfile.node_type,
+                func.count(),
+            )
+            .where(or_(*conditions))
+            .group_by(JobProfile.family_id, JobProfile.title_key, JobProfile.node_type)
         )
     ).all()
     by_family: dict[int, int] = {}
     by_key: dict[str, int] = {}
     category_families: set[int] = set()
-    for family_id, title_key, node_type in rows:
+    for family_id, title_key, node_type, count in rows:
+        count = int(count or 0)
         if node_type == "category":
             # 大类汇总画像：只标记「已汇总」，不混进细分画像数量
             if family_id is not None:
                 category_families.add(int(family_id))
             continue
         if family_id is not None:
-            by_family[family_id] = by_family.get(family_id, 0) + 1
+            by_family[family_id] = by_family.get(family_id, 0) + count
         if title_key:
-            by_key[str(title_key)] = by_key.get(str(title_key), 0) + 1
+            by_key[str(title_key)] = by_key.get(str(title_key), 0) + count
     return by_family, by_key, category_families
 
 
@@ -194,7 +228,7 @@ async def family_tree(session: AsyncSession, industry_code: str) -> dict[str, An
             )
         ).scalars()
     )
-    by_family, by_key, category_families = await _load_profile_counts(session, industry_code)
+    by_family, by_key, category_families = await _load_profile_counts(session, families)
     nodes = build_family_tree(
         families,
         counts_by_family=by_family,

@@ -134,7 +134,7 @@ def _row_data(row: CollectStaging, source: str) -> dict:
         "source_domain": row.source_domain,
         "task_id": row.task_id,
         # 岗位树：招聘归属的细分岗位族（采集目标是岗位族时暂存行就带着它）
-        "family_id": row.family_id,
+        "family_id": getattr(row, "family_id", None),
         "collector": "collect",
         "posted_at": row.posted_at,
         "salary_min_monthly": row.salary_min_monthly,
@@ -288,28 +288,52 @@ async def close_review_if_done(session: AsyncSession, task_ids: set[int]) -> lis
 
     不做这一步，任务会永远显示「待审批」——管理端看到的就是"审完了还挂着"。
     返回真正被收口的任务 id。
+
+    批量查询：待审计数、任务状态、审核结果统计各 1 条 SQL（原先每个任务 4 条），
+    一次批量审批 25 个任务时从 ~100 次查询降到 3 次。
     """
-    closed: list[int] = []
-    for task_id in {tid for tid in task_ids if tid}:
-        remaining = int(
-            (
-                await session.execute(
-                    select(func.count())
-                    .select_from(CollectStaging)
-                    .where(
-                        CollectStaging.task_id == task_id,
-                        CollectStaging.status == "staged",
-                    )
-                )
-            ).scalar()
-            or 0
+    ids = sorted({int(tid) for tid in task_ids if tid})
+    if not ids:
+        return []
+    pending_task_ids = set(
+        (
+            await session.execute(
+                select(CollectStaging.task_id)
+                .where(CollectStaging.task_id.in_(ids), CollectStaging.status == "staged")
+                .group_by(CollectStaging.task_id)
+            )
+        ).scalars()
+    )
+    candidates = [tid for tid in ids if tid not in pending_task_ids]
+    if not candidates:
+        return []
+    tasks = {
+        task.id: task
+        for task in (
+            await session.execute(select(AgentTask).where(AgentTask.id.in_(candidates)))
+        ).scalars()
+    }
+    waiting_ids = [
+        tid
+        for tid in candidates
+        if tid in tasks and tasks[tid].status == "awaiting_review"
+    ]
+    if not waiting_ids:
+        return []
+    review_by_task: dict[int, dict[str, int]] = {}
+    for task_id, status, count in (
+        await session.execute(
+            select(CollectStaging.task_id, CollectStaging.status, func.count())
+            .where(CollectStaging.task_id.in_(waiting_ids))
+            .group_by(CollectStaging.task_id, CollectStaging.status)
         )
-        if remaining:
-            continue
-        task = await session.get(AgentTask, task_id)
-        if task is None or task.status != "awaiting_review":
-            continue
-        review = await staging_counts(session, task_id)
+    ).all():
+        review_by_task.setdefault(int(task_id), {})[str(status)] = int(count)
+
+    closed: list[int] = []
+    for task_id in waiting_ids:
+        task = tasks[task_id]
+        review = review_by_task.get(task_id, {})
         accepted = int(review.get("accepted") or 0)
         rejected = int(review.get("rejected") or 0)
         task.status = "completed"
@@ -336,10 +360,10 @@ async def close_review_if_done(session: AsyncSession, task_ids: set[int]) -> lis
         ]
         task.summary_json = summary
         task.summary_text = SummaryService.render_text(summary)
-        await session.flush()
         closed.append(task_id)
+    if closed:
+        await session.flush()
     return closed
-
 
 __all__ = [
     "approve_staging",

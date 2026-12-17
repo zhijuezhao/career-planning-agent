@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from app.core.skills import BONUS_SKILL_LIMIT, CORE_SKILL_LIMIT
@@ -120,6 +120,10 @@ def wired(monkeypatch):
 def _session():
     session = AsyncMock()
     session.commit = AsyncMock()
+    # aggregate_roles 会经 load_family_index 查一次岗位族（岗位树）；测试无真实库，返回空列表
+    result = MagicMock()
+    result.scalars.return_value = []
+    session.execute = AsyncMock(return_value=result)
     return session
 
 
@@ -222,7 +226,7 @@ class TestAggregateRoles:
         async def counting_commit():
             commits["n"] += 1
 
-        session = AsyncMock()
+        session = _session()
         session.commit = counting_commit
         stats = await svc.aggregate_roles(session, dry_run=True)
 
@@ -238,7 +242,7 @@ class TestAggregateRoles:
         async def counting_commit():
             commits["n"] += 1
 
-        session = AsyncMock()
+        session = _session()
         session.commit = counting_commit
         await svc.aggregate_roles(session)
         assert commits["n"] == 1

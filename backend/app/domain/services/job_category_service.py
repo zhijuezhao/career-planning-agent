@@ -278,51 +278,66 @@ async def backfill_profile_family_ids(session: AsyncSession) -> int:
 
 
 async def _one_category(
-    session: AsyncSession, category: JobFamily
+    session: AsyncSession,
+    category: JobFamily,
+    *,
+    child_family_ids: list[int] | None = None,
+    children: list[JobProfile] | None = None,
+    existing_by_key: dict[str, JobProfile] | None = None,
 ) -> tuple[bool, int, str]:
-    """重算一个大类的汇总画像。返回 `(rolled, linked_profiles, skip_reason)`。"""
-    child_family_ids = list(
-        (
-            await session.execute(
-                select(JobFamily.id).where(
-                    JobFamily.parent_id == category.id,
-                    JobFamily.level == 2,
+    """重算一个大类的汇总画像。返回 `(rolled, linked_profiles, skip_reason)`。
+
+    可传入 `rollup_categories` 批量预加载的 `child_family_ids / children / existing_by_key`；
+    不传时保持单大类查询的旧行为。批量模式下每个大类不再发 3 条 SELECT，
+    一次全量重算 33 个大类从 ~100 条 SQL 降到 4 条。
+    """
+    if child_family_ids is None:
+        child_family_ids = list(
+            (
+                await session.execute(
+                    select(JobFamily.id).where(
+                        JobFamily.parent_id == category.id,
+                        JobFamily.level == 2,
+                    )
                 )
-            )
-        ).scalars()
-    )
+            ).scalars()
+        )
     if not child_family_ids:
         return False, 0, "没有挂细分岗位族"
 
-    children = list(
-        (
-            await session.execute(
-                select(JobProfile)
-                .where(
-                    JobProfile.node_type == "specialty",
-                    JobProfile.family_id.in_(child_family_ids),
+    if children is None:
+        children = list(
+            (
+                await session.execute(
+                    select(JobProfile)
+                    .where(
+                        JobProfile.node_type == "specialty",
+                        JobProfile.family_id.in_(child_family_ids),
+                    )
+                    .order_by(JobProfile.id)
                 )
-                .order_by(JobProfile.id)
-            )
-        ).scalars()
-    )
+            ).scalars()
+        )
     if not children:
         return False, 0, "细分族还没有画像"
 
     summary = summarize_category(category.title, children)
     title_key = normalise_title(category.title)
 
-    existing = (
-        await session.execute(
-            select(JobProfile)
-            .where(
-                JobProfile.title_key == title_key,
-                JobProfile.level == LEVEL_UNLIMITED,
-                JobProfile.employment_type == "全职",
+    if existing_by_key is not None:
+        existing = existing_by_key.get(title_key)
+    else:
+        existing = (
+            await session.execute(
+                select(JobProfile)
+                .where(
+                    JobProfile.title_key == title_key,
+                    JobProfile.level == LEVEL_UNLIMITED,
+                    JobProfile.employment_type == "全职",
+                )
+                .limit(1)
             )
-            .limit(1)
-        )
-    ).scalar_one_or_none()
+        ).scalar_one_or_none()
     if existing is not None and existing.node_type != "category":
         # 与已有细分画像同名同等级：唯一键冲突，不覆盖用户数据，跳过并留痕
         return False, 0, "与同名细分画像冲突，未覆盖"
@@ -350,6 +365,8 @@ async def _one_category(
     profile.aggregate_card = summary["aggregate_card"]
     profile.source_data_ids = summary["source_data_ids"]
     await session.flush()
+    if existing_by_key is not None:
+        existing_by_key[title_key] = profile
 
     linked = 0
     for child in children:
@@ -393,8 +410,61 @@ async def rollup_categories(
         "backfilled_family_ids": backfilled,
         "skipped_reasons": [],
     }
+    # 批量预加载：每个大类原本各自 3 条 SELECT（子族 id / 子画像 / 已有汇总画像），
+    # 改成整批 4 条查询；循环里只保留每大类一次 flush（新画像要拿 id 挂子画像）。
+    category_ids = [int(c.id) for c in categories]
+    child_family_map: dict[int, list[int]] = {}
+    children_by_category: dict[int, list[JobProfile]] = {}
+    existing_by_key: dict[str, JobProfile] = {}
+    if category_ids:
+        for cid, pid in (
+            await session.execute(
+                select(JobFamily.id, JobFamily.parent_id).where(
+                    JobFamily.parent_id.in_(category_ids),
+                    JobFamily.level == 2,
+                )
+            )
+        ).all():
+            child_family_map.setdefault(int(pid), []).append(int(cid))
+        family_to_category = {
+            cid: pid for pid, cids in child_family_map.items() for cid in cids
+        }
+        all_child_ids = sorted(family_to_category)
+        if all_child_ids:
+            for profile in (
+                await session.execute(
+                    select(JobProfile)
+                    .where(
+                        JobProfile.node_type == "specialty",
+                        JobProfile.family_id.in_(all_child_ids),
+                    )
+                    .order_by(JobProfile.id)
+                )
+            ).scalars():
+                parent_category_id = family_to_category.get(int(profile.family_id))
+                if parent_category_id is not None:
+                    children_by_category.setdefault(parent_category_id, []).append(profile)
+        title_keys = {normalise_title(c.title) for c in categories}
+        if title_keys:
+            for profile in (
+                await session.execute(
+                    select(JobProfile).where(
+                        JobProfile.title_key.in_(title_keys),
+                        JobProfile.level == LEVEL_UNLIMITED,
+                        JobProfile.employment_type == "全职",
+                    )
+                )
+            ).scalars():
+                existing_by_key.setdefault(str(profile.title_key), profile)
+
     for category in categories:
-        rolled, linked, reason = await _one_category(session, category)
+        rolled, linked, reason = await _one_category(
+            session,
+            category,
+            child_family_ids=child_family_map.get(int(category.id), []),
+            children=children_by_category.get(int(category.id), []),
+            existing_by_key=existing_by_key,
+        )
         if rolled:
             stats["rolled"] += 1
             stats["linked_profiles"] += linked

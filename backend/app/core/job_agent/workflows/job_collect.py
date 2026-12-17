@@ -216,49 +216,57 @@ class JobCollectWorkflow:
         # 采集线程可能刚被取消：这时返回的行一律不许落库（S5 验收里取消后仍写了 15 条）。
         ensure_running(self.ctx.task.id, "采集结果写入前")
         counters["collected"] += len(rows)
+        pending: list[dict[str, Any]] = []
         for row in rows:
             if row.source_url in seen:
                 counters["duplicated"] += 1
                 continue
             seen.add(row.source_url)
             ok, code, reason = screen(row)
-            values = {
-                "task_id": self.ctx.task.id,
-                "source_url": row.source_url,
-                "source_domain": row.source_domain,
-                "family_id": target.family_id,
-                "title": row.title,
-                "company": row.company,
-                "city": row.city,
-                "salary": row.salary,
-                "salary_min_monthly": row.salary_min_monthly,
-                "salary_max_monthly": row.salary_max_monthly,
-                "industry": row.industry,
-                "industry_code": row.industry_code,
-                "description": row.description,
-                "requirements": row.requirements,
-                "posted_at": row.posted_at,
-                "expire_at": row.expire_at,
-                "employment_type": row.employment_type,
-                "raw_payload": row.raw_payload,
-                "dedup_key": _dedup_key(row),
-                "status": "staged" if ok else "rejected",
-                "reject_code": code,
-                "reject_reason": reason,
-            }
+            pending.append(
+                {
+                    "task_id": self.ctx.task.id,
+                    "source_url": row.source_url,
+                    "source_domain": row.source_domain,
+                    "family_id": target.family_id,
+                    "title": row.title,
+                    "company": row.company,
+                    "city": row.city,
+                    "salary": row.salary,
+                    "salary_min_monthly": row.salary_min_monthly,
+                    "salary_max_monthly": row.salary_max_monthly,
+                    "industry": row.industry,
+                    "industry_code": row.industry_code,
+                    "description": row.description,
+                    "requirements": row.requirements,
+                    "posted_at": row.posted_at,
+                    "expire_at": row.expire_at,
+                    "employment_type": row.employment_type,
+                    "raw_payload": row.raw_payload,
+                    "dedup_key": _dedup_key(row),
+                    "status": "staged" if ok else "rejected",
+                    "reject_code": code,
+                    "reject_reason": reason,
+                }
+            )
+        # 批量写入：原来每行一条 INSERT（一页 15~30 条 = 15~30 次往返），改成
+        # 每 200 行一次多值 INSERT ... ON CONFLICT DO NOTHING RETURNING status。
+        # 只统计真正插入的行：冲突跳过的记 duplicated，语义与逐条 rowcount 一致。
+        for start in range(0, len(pending), 200):
+            chunk = pending[start : start + 200]
             stmt = (
                 pg_insert(CollectStaging)
-                .values(**values)
+                .values(chunk)
                 .on_conflict_do_nothing(index_elements=["task_id", "source_url"])
+                .returning(CollectStaging.status)
             )
-            result = await self.ctx.session.execute(stmt)
-            if result.rowcount == 0:
-                counters["duplicated"] += 1
-                continue
-            if ok:
-                counters["staged"] += 1
-            else:
-                counters["rejected"] += 1
+            inserted = list((await self.ctx.session.execute(stmt)).scalars())
+            counters["duplicated"] += len(chunk) - len(inserted)
+            for status in inserted:
+                if status == "staged":
+                    counters["staged"] += 1
+                else:
+                    counters["rejected"] += 1
         await self.ctx.session.flush()
         logger.info(
             "Collect target done | task={} | title={} | rows={}",
