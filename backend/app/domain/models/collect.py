@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     SmallInteger,
@@ -84,6 +85,11 @@ class CollectStaging(Base):
     __tablename__ = "collect_staging"
     __table_args__ = (
         UniqueConstraint("task_id", "source_url", name="uq_collect_staging_task_url"),
+        Index(
+            "ix_collect_staging_staged_created",
+            "created_at",
+            postgresql_where=text("status = 'staged'"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)

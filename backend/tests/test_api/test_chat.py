@@ -75,18 +75,22 @@ class TestChatService:
 
     @pytest.mark.asyncio
     async def test_list_chat_sessions(self):
-        from unittest.mock import AsyncMock
+        from unittest.mock import AsyncMock, MagicMock
 
         s1 = ChatSession(id=uuid4(), user_id=1, title="会话1")
         s2 = ChatSession(id=uuid4(), user_id=1, title="会话2")
 
         mock_session = AsyncMock()
-        mock_session.execute.return_value = MockScalarResult([s1, s2])
+        count_result = MagicMock()
+        count_result.scalar.return_value = 2
+        # 第一次 execute 是 COUNT(*)，第二次才是分页列表
+        mock_session.execute.side_effect = [count_result, MockScalarResult([s1, s2])]
 
         items, total = await list_chat_sessions(mock_session, user_id=1)
 
         assert total == 2
         assert len(items) == 2
+        assert mock_session.execute.await_count == 2
 
     @pytest.mark.asyncio
     async def test_get_chat_session_found(self):

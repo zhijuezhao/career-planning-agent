@@ -3,7 +3,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from loguru import logger
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.models.report import ChatMessage, ChatSession
@@ -27,12 +27,17 @@ async def list_chat_sessions(
     skip: int = 0,
     limit: int = 20,
 ) -> tuple[list[ChatSession], int]:
-    total = (
-        await session.execute(
-            select(ChatSession).where(ChatSession.user_id == user_id)
-        )
-    ).scalars().all()
-    total_count = len(total)
+    # 只查总数，不要把该用户所有会话整行拉出来再 len()；列表查询单独带分页
+    total_count = int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(ChatSession)
+                .where(ChatSession.user_id == user_id)
+            )
+        ).scalar()
+        or 0
+    )
 
     stmt = (
         select(ChatSession)
