@@ -385,6 +385,48 @@ async def test_a_permanently_empty_list_returns_nothing_and_costs_no_quota(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_fetch_searches_alias_keywords_with_shared_page_cap(tmp_path) -> None:
+    """带 aliases 时：主名搜完接着搜别名，总页数/时间预算/额度仍共用同一套上限。"""
+    second = {**LIST_ITEM, "url": "/job_detail/def456.html", "title": "网页前端开发"}
+    second_detail = {**DETAIL, "title": "网页前端开发", "url": "/job_detail/def456.html"}
+    results = [
+        json.dumps({"risk": None}),
+        json.dumps([LIST_ITEM]),
+        json.dumps({"risk": None}),
+        json.dumps(DETAIL),
+        False,  # 第 1 个关键词第 2 页：非滚动列表 → 跳页
+        json.dumps({"risk": None}),
+        json.dumps([]),
+        json.dumps([]),
+        json.dumps([]),  # 第 2 页真的空 → 结束该关键词
+        json.dumps({"risk": None}),  # 第 2 个关键词（别名）第 1 页
+        json.dumps([second]),
+        json.dumps({"risk": None}),
+        json.dumps(second_detail),
+    ]
+    facade = FakeFacade(results=results)
+    quota = _quota(tmp_path, 10)
+
+    rows = await _adapter(facade, quota=quota).fetch(
+        _target(title="Web前端", aliases=["网页前端", "H5前端"], max_pages=3)
+    )
+
+    assert [row.source_url.rsplit("/", 1)[-1] for row in rows] == ["abc123.html", "def456.html"]
+    assert [row.raw_payload["source_keyword"] for row in rows] == ["Web前端", "网页前端"]
+    navigations = [
+        action[1][1]
+        for action in facade.actions
+        if action[0] == "navigate" and "/job_detail/" not in str(action[1][1])
+    ]
+    # 主名翻第 2 页 + 别名回到第 1 页；总共只用了 3 页（max_pages），第 3 个关键词没再搜
+    assert len(navigations) == 2, navigations
+    assert "page=2" in navigations[0]
+    assert "page=" not in navigations[1]
+    # 两个关键词共消耗 2 条详情额度
+    assert quota.used() == 2
+
+
+@pytest.mark.asyncio
 async def test_fetch_respects_max_items() -> None:
     items = [{**LIST_ITEM, "url": f"/job_detail/j{i}.html"} for i in range(5)]
     facade = FakeFacade(results=_ok_sequence(items))

@@ -14,6 +14,7 @@ from loguru import logger
 
 from app.config import get_settings
 from app.core.job_agent.collect.adapters.registry import register_source
+from app.core.job_agent.collect.keywords import search_keywords
 from app.core.job_agent.collect.salary import parse_salary
 from app.core.job_agent.collect.types import CollectTarget, RawJobRow, SourceBlocked, SourceUnavailable
 
@@ -125,33 +126,42 @@ class ShixisengAdapter:
     async def fetch(self, target: CollectTarget) -> list[RawJobRow]:
         rows: list[RawJobRow] = []
         seen: set[str] = set()
+        limit = max(1, target.max_items)
+        max_pages = max(1, target.max_pages)
+        pages_used = 0
+        keywords = search_keywords(target)
         async with httpx.AsyncClient(follow_redirects=True) as client:
-            for page in range(1, max(1, target.max_pages) + 1):
-                url = (
-                    f"{_LIST_URL}?keyword={quote(target.title)}"
-                    f"&city={quote(target.city or '全国')}&type=intern&page={page}"
-                )
-                text = await self._get(client, url)
-                uuids = [u for u in _UUID_RE.findall(text) if u not in seen]
-                if not uuids:
-                    break
-                for uuid in uuids:
-                    seen.add(uuid)
-                    if len(rows) >= max(1, target.max_items):
+            for keyword in keywords:
+                for page in range(1, max_pages + 1):
+                    if pages_used >= max_pages or len(rows) >= limit:
                         break
-                    try:
-                        detail = await self._get(client, _DETAIL_URL.format(uuid=uuid))
-                        row = _parse_detail(uuid, detail, target)
-                        if row:
-                            rows.append(row)
-                    except SourceBlocked:
-                        raise
-                    except (SourceUnavailable, ValueError) as exc:
-                        logger.warning("实习僧详情失败 | uuid={} | error={}", uuid, exc)
-                    await asyncio.sleep(0.2)
-                if len(rows) >= max(1, target.max_items) or len(uuids) < 20:
-                    break
-        return rows[: max(1, target.max_items)]
+                    pages_used += 1
+                    url = (
+                        f"{_LIST_URL}?keyword={quote(keyword)}"
+                        f"&city={quote(target.city or '全国')}&type=intern&page={page}"
+                    )
+                    text = await self._get(client, url)
+                    uuids = [u for u in _UUID_RE.findall(text) if u not in seen]
+                    if not uuids:
+                        break
+                    for uuid in uuids:
+                        seen.add(uuid)
+                        if len(rows) >= limit:
+                            break
+                        try:
+                            detail = await self._get(client, _DETAIL_URL.format(uuid=uuid))
+                            row = _parse_detail(uuid, detail, target)
+                            if row:
+                                row.raw_payload["keyword"] = keyword
+                                rows.append(row)
+                        except SourceBlocked:
+                            raise
+                        except (SourceUnavailable, ValueError) as exc:
+                            logger.warning("实习僧详情失败 | uuid={} | error={}", uuid, exc)
+                        await asyncio.sleep(0.2)
+                    if len(rows) >= limit or len(uuids) < 20:
+                        break
+        return rows[:limit]
 
 
 __all__ = ["ShixisengAdapter"]

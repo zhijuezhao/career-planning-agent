@@ -72,6 +72,7 @@ from app.core.job_agent.collect.browser.scripts import (
     public_job_url,
     search_url,
 )
+from app.core.job_agent.collect.keywords import search_keywords
 from app.core.job_agent.collect.salary import parse_salary, salary_unit_is_inferred
 from app.core.job_agent.collect.types import CollectTarget, RawJobRow, SourceBlocked, SourceUnavailable
 from app.core.job_agent.tasks.cancel_flags import ensure_running
@@ -401,11 +402,16 @@ class BossBrowserAdapter:
         if code is None:
             code = NATIONWIDE_CITY_CODE
             logger.warning("城市未收录，回退到全国 | city={} | 可在 browser/cities.py 补一行", target.city)
-        search_page = search_url(target.title, code)
+        keywords = search_keywords(target)
+        if not keywords:
+            raise SourceUnavailable("采集目标缺少岗位关键词")
+        search_page = search_url(keywords[0], code)
         limit = max(1, target.max_items)
+        max_pages = max(1, target.max_pages)
         logger.info(
-            "BOSS browser collect start | keyword={} | city={}({}) | limit={}",
+            "BOSS browser collect start | keyword={} | keywords={} | city={}({}) | limit={}",
             target.title,
+            keywords,
             target.city,
             code,
             limit,
@@ -416,6 +422,7 @@ class BossBrowserAdapter:
         worker = detail_tab = None
         self.stop_reason = None
         started = time.monotonic()
+        pages_used = 0
         settings = get_settings()
         budget_s = float(getattr(settings, "collect_browser_target_time_budget_s", 600) or 0)
         misses = 0
@@ -438,66 +445,82 @@ class BossBrowserAdapter:
             worker = self.facade.new_tab(search_page, background=True)
             if not worker:
                 raise SourceUnavailable("无法打开 BOSS 搜索页")
-            for page in range(1, max(1, target.max_pages) + 1):
-                ensure_running(target.task_id, f"第 {page} 页开始前")
-                if out_of_budget():
-                    return stop_for_budget()
-                if page > 1:
-                    if self.facade.evaluate(worker, JS_IS_SCROLL_LIST) is True:
-                        self._scroll_more(worker)
-                    else:
-                        self.facade.navigate(worker, search_url(target.title, code, page=page))
-                self._pace(LIST_DELAY_S)
-                ensure_running(target.task_id, f"第 {page} 页读取前")
-                self.facade.wait_for_load(worker, timeout=10)
-                self._raise_if_risk(worker, target.task_id)
-                jobs = self._read_list(worker)
-                fresh = [job for job in jobs if isinstance(job, dict) and job.get("url") and job["url"] not in seen]
-                if not fresh:
+            for kw_index, keyword in enumerate(keywords):
+                if len(rows) >= limit or pages_used >= max_pages:
                     break
-                for item in fresh:
-                    ensure_running(target.task_id, "打开下一条详情前")
+                if kw_index > 0:
+                    logger.info("BOSS browser collect next keyword | keyword={}", keyword)
+                for page in range(1, max_pages + 1):
+                    if len(rows) >= limit or pages_used >= max_pages:
+                        break
+                    ensure_running(target.task_id, f"第 {page} 页开始前")
                     if out_of_budget():
                         return stop_for_budget()
-                    seen.add(item["url"])
-                    if not self.quota.take():  # 每打开一个详情页消耗 1 个当日额度
-                        self.stop_reason = self._quota_exhausted()
-                        logger.warning("BOSS browser collect stopped early | {}", self.stop_reason)
-                        return rows
-                    detail_url = f"{BOSS_HOST}{item['url']}"
-                    if detail_tab is None:
-                        detail_tab = self.facade.new_tab(detail_url, background=True)
-                        if not detail_tab:
-                            raise SourceUnavailable("无法打开 BOSS 详情页")
+                    if kw_index == 0 and page == 1:
+                        pass  # 搜索页已经在第一个关键词的第 1 页
+                    elif page == 1:
+                        # 别名关键词从第 1 页重新搜；共用同一张列表标签页与总页数/时间/额度上限
+                        self.facade.navigate(worker, search_url(keyword, code))
+                    elif self.facade.evaluate(worker, JS_IS_SCROLL_LIST) is True:
+                        self._scroll_more(worker)
                     else:
-                        self.facade.navigate(detail_tab, detail_url)
-                    self._pace(DETAIL_DELAY_S)
-                    ensure_running(target.task_id, "详情页读取前")
-                    self.facade.wait_for_load(detail_tab, timeout=10)
-                    self._raise_if_risk(detail_tab, target.task_id)
-                    detail = _json(self.facade.evaluate(detail_tab, JS_EXTRACT_DETAIL))
-                    if not isinstance(detail, dict):
-                        raise SourceUnavailable("BOSS 详情页无法解析，页面结构可能已变化")
-                    row = build_row(item, detail, target=target, keyword=target.title, city_code=code)
-                    if row is None:
-                        misses += 1
-                        logger.warning(
-                            "BOSS 行缺少链接/标题/公司/JD，已跳过 | url={} | 连续失败={}",
-                            item["url"],
-                            misses,
-                        )
-                        if misses >= MAX_CONSECUTIVE_DETAIL_MISSES:
-                            self.stop_reason = (
-                                f"连续 {misses} 条岗位详情解析不出有效内容，页面结构可能已变化，"
-                                f"已停止以免白白消耗额度（已抓 {len(rows)} 条）"
-                            )
+                        self.facade.navigate(worker, search_url(keyword, code, page=page))
+                    pages_used += 1
+                    self._pace(LIST_DELAY_S)
+                    ensure_running(target.task_id, f"第 {page} 页读取前")
+                    self.facade.wait_for_load(worker, timeout=10)
+                    self._raise_if_risk(worker, target.task_id)
+                    jobs = self._read_list(worker)
+                    fresh = [
+                        job
+                        for job in jobs
+                        if isinstance(job, dict) and job.get("url") and job["url"] not in seen
+                    ]
+                    if not fresh:
+                        break  # 该关键词没有新岗位：换下一个关键词（如果有）
+                    for item in fresh:
+                        ensure_running(target.task_id, "打开下一条详情前")
+                        if out_of_budget():
+                            return stop_for_budget()
+                        seen.add(item["url"])
+                        if not self.quota.take():  # 每打开一个详情页消耗 1 个当日额度
+                            self.stop_reason = self._quota_exhausted()
                             logger.warning("BOSS browser collect stopped early | {}", self.stop_reason)
                             return rows
-                        continue
-                    misses = 0
-                    rows.append(row)
-                    if len(rows) >= limit:
-                        return rows
+                        detail_url = f"{BOSS_HOST}{item['url']}"
+                        if detail_tab is None:
+                            detail_tab = self.facade.new_tab(detail_url, background=True)
+                            if not detail_tab:
+                                raise SourceUnavailable("无法打开 BOSS 详情页")
+                        else:
+                            self.facade.navigate(detail_tab, detail_url)
+                        self._pace(DETAIL_DELAY_S)
+                        ensure_running(target.task_id, "详情页读取前")
+                        self.facade.wait_for_load(detail_tab, timeout=10)
+                        self._raise_if_risk(detail_tab, target.task_id)
+                        detail = _json(self.facade.evaluate(detail_tab, JS_EXTRACT_DETAIL))
+                        if not isinstance(detail, dict):
+                            raise SourceUnavailable("BOSS 详情页无法解析，页面结构可能已变化")
+                        row = build_row(item, detail, target=target, keyword=keyword, city_code=code)
+                        if row is None:
+                            misses += 1
+                            logger.warning(
+                                "BOSS 行缺少链接/标题/公司/JD，已跳过 | url={} | 连续失败={}",
+                                item["url"],
+                                misses,
+                            )
+                            if misses >= MAX_CONSECUTIVE_DETAIL_MISSES:
+                                self.stop_reason = (
+                                    f"连续 {misses} 条岗位详情解析不出有效内容，页面结构可能已变化，"
+                                    f"已停止以免白白消耗额度（已抓 {len(rows)} 条）"
+                                )
+                                logger.warning("BOSS browser collect stopped early | {}", self.stop_reason)
+                                return rows
+                            continue
+                        misses = 0
+                        rows.append(row)
+                        if len(rows) >= limit:
+                            return rows
             return rows
         finally:
             # 只关自己开的标签页；用户的浏览器窗口和其它页面不动。

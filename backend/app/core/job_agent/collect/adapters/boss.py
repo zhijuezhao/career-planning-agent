@@ -10,6 +10,7 @@ from loguru import logger
 from app.config import get_settings
 from app.core.job_agent.collect.adapters.registry import register_source
 from app.core.job_agent.collect.browser.login import cookie_header
+from app.core.job_agent.collect.keywords import search_keywords
 from app.core.job_agent.collect.salary import parse_salary
 from app.core.job_agent.collect.types import CollectTarget, RawJobRow, SourceBlocked, SourceUnavailable
 
@@ -47,65 +48,87 @@ class BossAdapter:
             "Referer": "https://www.zhipin.com/",
         }
         rows: list[RawJobRow] = []
+        seen_urls: set[str] = set()
+        limit = max(1, target.max_items)
+        max_pages = max(1, target.max_pages)
+        pages_used = 0
+        keywords = search_keywords(target)
         async with httpx.AsyncClient(follow_redirects=True) as client:
-            for page in range(1, max(1, target.max_pages) + 1):
-                params = {
-                    "query": target.title,
-                    "city": "100010000",
-                    "page": page,
-                    "pageSize": min(30, max(1, target.max_items)),
-                }
-                try:
-                    resp = await client.get(
-                        _SEARCH, params=params, headers=headers,
-                        timeout=settings.collect_request_timeout_s,
-                    )
-                except httpx.HTTPError as exc:
-                    raise SourceUnavailable(f"BOSS 请求失败: {exc}") from exc
-                if resp.status_code != 200:
-                    raise SourceBlocked(f"BOSS HTTP {resp.status_code}")
-                try:
-                    payload = resp.json()
-                except ValueError as exc:
-                    raise SourceBlocked("BOSS 返回非 JSON（验证页）") from exc
-                if payload.get("code") != 0:
-                    raise SourceBlocked(
-                        f"BOSS 风控 code={payload.get('code')} msg={payload.get('message')}"
-                    )
-                items = (payload.get("zpData") or {}).get("jobList") or []
-                if not items:
-                    break
-                for item in items:
-                    if len(rows) >= max(1, target.max_items):
+            for keyword in keywords:
+                for page in range(1, max_pages + 1):
+                    if pages_used >= max_pages or len(rows) >= limit:
                         break
-                    title = _clean(item.get("jobName"))
-                    if not title:
-                        continue
-                    salary = _clean(item.get("salaryDesc"))
-                    low, high = parse_salary(salary)
-                    jid = str(item.get("encryptJobId") or item.get("securityId") or "")
-                    rows.append(
-                        RawJobRow(
-                            title=title[:200],
-                            source_url=_DETAIL.format(jid=jid) if jid else _SEARCH,
-                            source_domain="www.zhipin.com",
-                            company=_clean(item.get("brandName")),
-                            city=_clean(item.get("cityName")),
-                            salary=salary,
-                            salary_min_monthly=low,
-                            salary_max_monthly=high,
-                            industry=_clean(item.get("brandIndustry")),
-                            industry_code=target.industry_code,
-                            description=_clean(item.get("jobDescription")),
-                            requirements=_clean(item.get("skills")),
-                            employment_type="全职",
-                            raw_payload={"adapter": "boss", "labels": item.get("jobLabels")},
+                    pages_used += 1
+                    params = {
+                        "query": keyword,
+                        "city": "100010000",
+                        "page": page,
+                        "pageSize": min(30, limit),
+                    }
+                    try:
+                        resp = await client.get(
+                            _SEARCH, params=params, headers=headers,
+                            timeout=settings.collect_request_timeout_s,
                         )
-                    )
-                if len(rows) >= max(1, target.max_items) or len(items) < 20:
-                    break
-        logger.info("BOSS collected | target={} | rows={}", target.title, len(rows))
-        return rows[: max(1, target.max_items)]
+                    except httpx.HTTPError as exc:
+                        raise SourceUnavailable(f"BOSS 请求失败: {exc}") from exc
+                    if resp.status_code != 200:
+                        raise SourceBlocked(f"BOSS HTTP {resp.status_code}")
+                    try:
+                        payload = resp.json()
+                    except ValueError as exc:
+                        raise SourceBlocked("BOSS 返回非 JSON（验证页）") from exc
+                    if payload.get("code") != 0:
+                        raise SourceBlocked(
+                            f"BOSS 风控 code={payload.get('code')} msg={payload.get('message')}"
+                        )
+                    items = (payload.get("zpData") or {}).get("jobList") or []
+                    if not items:
+                        break
+                    for item in items:
+                        if len(rows) >= limit:
+                            break
+                        title = _clean(item.get("jobName"))
+                        if not title:
+                            continue
+                        salary = _clean(item.get("salaryDesc"))
+                        low, high = parse_salary(salary)
+                        jid = str(item.get("encryptJobId") or item.get("securityId") or "")
+                        source_url = _DETAIL.format(jid=jid) if jid else _SEARCH
+                        if source_url in seen_urls:
+                            continue
+                        seen_urls.add(source_url)
+                        rows.append(
+                            RawJobRow(
+                                title=title[:200],
+                                source_url=source_url,
+                                source_domain="www.zhipin.com",
+                                company=_clean(item.get("brandName")),
+                                city=_clean(item.get("cityName")),
+                                salary=salary,
+                                salary_min_monthly=low,
+                                salary_max_monthly=high,
+                                industry=_clean(item.get("brandIndustry")),
+                                industry_code=target.industry_code,
+                                description=_clean(item.get("jobDescription")),
+                                requirements=_clean(item.get("skills")),
+                                employment_type="全职",
+                                raw_payload={
+                                    "adapter": "boss",
+                                    "keyword": keyword,
+                                    "labels": item.get("jobLabels"),
+                                },
+                            )
+                        )
+                    if len(rows) >= limit or len(items) < 20:
+                        break
+        logger.info(
+            "BOSS collected | target={} | keywords={} | rows={}",
+            target.title,
+            keywords,
+            len(rows),
+        )
+        return rows[:limit]
 
 
 __all__ = ["BossAdapter"]
