@@ -72,7 +72,7 @@ def test_same_pdf_uploaded_twice_returns_already_parsed(
 ):
     """同一份已解析 PDF 再上传：默认返回 409 提示已有，不新建记录也不重复烧 LLM。
 
-    前端拿到 `RESUME_ALREADY_PARSED` 后弹窗提示已有，由用户选择「重新上传并新增」。
+    前端拿到 `RESUME_ALREADY_PARSED` 后弹窗提示已有，由用户选择「新增一条」或「覆盖已有」。
     """
     resp = client.post(
         "/api/v1/resume/upload",
@@ -147,6 +147,101 @@ def test_force_upload_creates_new_resume_record(
     )
     assert again.status_code == 409
     assert again.json()["detail"]["resume_id"] == body["resume_id"]
+
+
+def test_overwrite_upload_updates_existing_record_in_place(
+    client: TestClient, auth_token: str, uploaded_resume_id: int
+):
+    """用户选择「覆盖已有」：复用原 resume_id 原地替换文件与解析结果，不新增记录。"""
+    latest_before = client.get(
+        "/api/v1/resume/latest",
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert latest_before.status_code == 200
+    target_id = latest_before.json()["resume_id"]
+    assert target_id != uploaded_resume_id  # 上一测试 force 新增的那条
+
+    resp = client.post(
+        "/api/v1/resume/upload",
+        files={"file": ("overwritten.pdf", MINIMAL_PDF, "application/pdf")},
+        data={"overwrite": "true"},
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["resume_id"] == target_id, "覆盖必须复用原记录 ID"
+    assert body["status"] == "parsed"
+    assert body["five_layers"] is not None
+
+    detail = client.get(
+        f"/api/v1/resume/{target_id}",
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert detail.status_code == 200
+    assert detail.json()["file_name"] == "overwritten.pdf"
+
+    latest = client.get(
+        "/api/v1/resume/latest",
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert latest.status_code == 200
+    assert latest.json()["resume_id"] == target_id
+
+    # 旧记录（uploaded_resume_id）未被覆盖影响，仍然可读
+    old = client.get(
+        f"/api/v1/resume/{uploaded_resume_id}",
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert old.status_code == 200
+    assert old.json()["file_name"] == "test.pdf"
+
+
+def test_overwrite_parse_failure_keeps_existing_record(
+    client: TestClient, auth_token: str, monkeypatch
+):
+    """覆盖解析失败（LLM 挂了）：原有记录字段保持不变，不能把旧画像标成 failed。"""
+    latest = client.get(
+        "/api/v1/resume/latest",
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    target_id = latest.json()["resume_id"]
+    before = client.get(
+        f"/api/v1/resume/{target_id}",
+        headers={"Authorization": f"Bearer {auth_token}"},
+    ).json()
+
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("llm down")
+
+    monkeypatch.setattr("app.api.v1.resume.parse_resume_only", _boom)
+    resp = client.post(
+        "/api/v1/resume/upload",
+        files={"file": ("failed-overwrite.pdf", MINIMAL_PDF, "application/pdf")},
+        data={"overwrite": "true"},
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert resp.status_code == 502
+    assert resp.json()["detail"]["code"] == "RESUME_PARSE_FAILED"
+
+    after = client.get(
+        f"/api/v1/resume/{target_id}",
+        headers={"Authorization": f"Bearer {auth_token}"},
+    ).json()
+    assert after["resume_id"] == target_id
+    assert after["file_name"] == before["file_name"]
+    assert after["status"] == before["status"] == "parsed"
+    assert after["parsed_data"] == before["parsed_data"]
+
+
+def test_force_and_overwrite_together_rejected(client: TestClient, auth_token: str):
+    resp = client.post(
+        "/api/v1/resume/upload",
+        files={"file": ("conflict.pdf", MINIMAL_PDF, "application/pdf")},
+        data={"force": "true", "overwrite": "true"},
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["code"] == "RESUME_INVALID_OPTION"
 
 
 def test_get_resume_not_found(client: TestClient, auth_token: str):

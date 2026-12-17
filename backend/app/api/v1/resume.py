@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from loguru import logger
@@ -58,8 +59,10 @@ ERR_PARSE_TIMEOUT = "RESUME_PARSE_TIMEOUT"
 ERR_RATE_LIMITED = "RESUME_RATE_LIMITED"
 #: P52：同一份文件正在解析中（并发重复上传）→ 409，等前一次跑完再重传即可复用
 ERR_PARSE_IN_PROGRESS = "RESUME_PARSE_IN_PROGRESS"
-#: 同一份文件已经解析完成：默认不重复烧 LLM，前端提示已有并让用户决定是否强制重传新增
+#: 同一份文件已经解析完成：默认不重复烧 LLM，前端提示已有并让用户决定新增或覆盖
 ERR_ALREADY_PARSED = "RESUME_ALREADY_PARSED"
+#: force 与 overwrite 同时传：语义冲突，直接 400
+ERR_INVALID_OPTION = "RESUME_INVALID_OPTION"
 
 
 def _resume_error(
@@ -115,6 +118,17 @@ def _parse_health(result: dict) -> str | None:
     )
 
 
+def _safe_unlink_upload(file_path: str, settings_obj) -> None:
+    """只删除 upload_dir 下的上传文件；清理失败只记日志，不影响主流程。"""
+    try:
+        target = Path(file_path).resolve()
+        root = Path(settings_obj.upload_dir).resolve()
+        if target.is_file() and root in target.parents:
+            target.unlink()
+    except OSError as exc:  # noqa: BLE001 - 清理旧文件是 best-effort
+        logger.warning("清理简历文件失败 | path={} | error={!r}", file_path, exc)
+
+
 async def _parse_or_reuse(
     *,
     file: UploadFile,
@@ -124,18 +138,18 @@ async def _parse_or_reuse(
     content_hash: str,
     settings_obj,
     force: bool = False,
+    overwrite: bool = False,
 ) -> ResumeUploadResponse:
-    """同一份文件：已解析过就提示已有；用户确认强制重传时再解析并新增一条记录。
+    """同一份文件：已解析过默认提示已有；用户可选择新增一条或覆盖已有记录。
+
+    - 默认（force=False, overwrite=False）：命中已解析记录 → 409 `RESUME_ALREADY_PARSED`；
+    - `force=True`：跳过查重，落新文件、重新解析、新增一条 Resume 记录（旧记录保留）；
+    - `overwrite=True`：命中已解析记录时原地覆盖（复用原 resume_id）。解析失败时
+      保留旧记录不动，只有解析成功后才替换文件/原文/parsed_data，并清理旧文件。
 
     ⚠️ **调用方必须持有 P52 advisory lock**（`try_acquire_parse_lock`）：
     这里的"查重 → 落库"窗口需要互斥，否则并发会双双查不到、双双解析
     （双倍 LLM 花费 + 两条重复记录）。
-
-    2026-10-04 实测事故（为什么要提示已有）：本接口是同步解析（35–40s），而前端
-    axios 超时 30s；客户端 abort 后后端照常跑完落库，用户点"重试"又解析一次，
-    同一份简历被完整解析 3 次。所以默认命中已解析记录时不自动新建，而是返回 409
-    `RESUME_ALREADY_PARSED`，前端提示"已有"；只有用户明确选择"重新上传并新增"
-    （`force=True`）才落新文件、重新解析、新增一条 Resume 记录。
     """
     existing = (
         await db.execute(
@@ -149,7 +163,7 @@ async def _parse_or_reuse(
             .limit(1)
         )
     ).scalar_one_or_none()
-    if existing is not None and not force:
+    if existing is not None and not force and not overwrite:
         logger.info(
             "重复上传同一份简历，提示已有 | user_id={} | resume_id={} | hash={}",
             user_id,
@@ -159,9 +173,11 @@ async def _parse_or_reuse(
         raise _resume_error(
             409,
             ERR_ALREADY_PARSED,
-            "这份简历已经解析过了，已保留在「我的简历」中；如需重新解析并新增一条记录，请选择重新上传。",
+            "这份简历已经解析过了，已保留在「我的简历」中；可以保留原记录、新增一条，或覆盖已有记录。",
             extra={"resume_id": existing.id},
         )
+
+    is_overwrite = existing is not None and overwrite
 
     # `save_upload_file` 会重算一次 sha256（与入参相同）；这里只取路径，不覆盖锁的 key 依据。
     file_path, _stored_hash = save_upload_file(file_bytes, user_id, file.filename)
@@ -175,6 +191,8 @@ async def _parse_or_reuse(
             timeout=settings_obj.resume_extract_timeout_seconds,
         )
     except asyncio.TimeoutError:
+        if is_overwrite:
+            _safe_unlink_upload(file_path, settings_obj)
         logger.warning(
             "简历抽文本超时 | user_id={} | file={} | limit={}s",
             user_id,
@@ -190,6 +208,8 @@ async def _parse_or_reuse(
         # 审计（2026-11-22 靶场 M-3.1）：pdfplumber 对截断/伪造 PDF 抛
         # PdfminerException / PDFSyntaxError，此前未捕获 → 500。
         # 这是**客户端文件**的问题，必须映射成 4xx，且不能把堆栈回给前端。
+        if is_overwrite:
+            _safe_unlink_upload(file_path, settings_obj)
         logger.warning(
             "简历文件损坏，抽文本失败 | user_id={} | file={} | error={!r}",
             user_id,
@@ -200,6 +220,8 @@ async def _parse_or_reuse(
             422, ERR_INVALID_FILE, "这份 PDF 已损坏或不完整，请重新导出后再上传"
         ) from None
     if not str(extracted.get("raw_text") or "").strip():
+        if is_overwrite:
+            _safe_unlink_upload(file_path, settings_obj)
         logger.warning("简历无文本层，拒绝解析 | user_id={} | file={}", user_id, file.filename)
         raise _resume_error(
             422,
@@ -207,24 +229,30 @@ async def _parse_or_reuse(
             "这份 PDF 没有文本层（可能是扫描件或纯图片）。请换一份可复制文字的 PDF 重新上传。",
         )
 
-    resume = Resume(
-        user_id=user_id,
-        file_name=file.filename,
-        file_path=file_path,
-        file_size=len(file_bytes),
-        content_hash=content_hash,
-        status="uploaded",
-        # 审计 H：抽到的原文顺手落库（已经抽过一次，零额外成本）——
-        # 否则"当时到底抽到了什么"无从复盘，重解析也无从下手。
-        raw_text=extracted.get("raw_text"),
-        page_count=extracted.get("page_count"),
-    )
-    db.add(resume)
-    # 先提交：解析可能失败/超时，失败状态要能写回**已存在**的行（审计 F/A）。
-    # 原来的 `flush()` 在 rollback 后行就没了，`status="failed"` 实际落不了库。
-    await db.commit()
-    await db.refresh(resume)
-    resume_id = resume.id
+    if is_overwrite:
+        # 覆盖模式：不新建行、不提前改旧行；等解析成功后再一次性替换
+        resume = existing
+        resume_id = resume.id
+    else:
+        resume = Resume(
+            user_id=user_id,
+            file_name=file.filename,
+            file_path=file_path,
+            file_size=len(file_bytes),
+            content_hash=content_hash,
+            status="uploaded",
+            # 审计 H：抽到的原文顺手落库（已经抽过一次，零额外成本）——
+            # 否则"当时到底抽到了什么"无从复盘，重解析也无从下手。
+            raw_text=extracted.get("raw_text"),
+            page_count=extracted.get("page_count"),
+        )
+        db.add(resume)
+        # 先提交：解析可能失败/超时，失败状态要能写回**已存在**的行（审计 F/A）。
+        # 原来的 `flush()` 在 rollback 后行就没了，`status="failed"` 实际落不了库。
+        await db.commit()
+        await db.refresh(resume)
+        resume_id = resume.id
+
     try:
         # 审计 D：文本已抽好 → 图里跳过抽取节点，不再同步跑 pdfplumber
         # 审计 F：LLM 超时上限。网关挂住时不能无限占 worker，也不能让前端干等到反代超时。
@@ -241,6 +269,14 @@ async def _parse_or_reuse(
             timeout=settings_obj.resume_parse_timeout_seconds,
         )
     except asyncio.TimeoutError:
+        if is_overwrite:
+            _safe_unlink_upload(file_path, settings_obj)
+            logger.warning("覆盖解析超时，保留原记录 | id={}", resume_id)
+            raise _resume_error(
+                504,
+                ERR_PARSE_TIMEOUT,
+                "解析超时，已保留原有简历记录。可以重试，或换一份页数更少的简历",
+            ) from None
         await _mark_resume_failed(
             db, resume_id, f"解析超时（>{settings_obj.resume_parse_timeout_seconds}s）"
         )
@@ -251,13 +287,21 @@ async def _parse_or_reuse(
             "解析超时（已为你保留本次记录）。可以重试，或换一份页数更少的简历",
         ) from None
     except Exception as exc:
+        if is_overwrite:
+            _safe_unlink_upload(file_path, settings_obj)
+            logger.error("覆盖解析失败，保留原记录 | id={} | error={}", resume_id, exc)
+            raise _resume_error(
+                502,
+                ERR_PARSE_FAILED,
+                "解析服务暂时不可用，已保留原有简历记录；请稍后重试；文件本身可能也有问题",
+            ) from None
         await _mark_resume_failed(db, resume_id, exc)
         logger.error("Resume parse failed | id={} | error={}", resume_id, exc)
         raise _resume_error(
             502, ERR_PARSE_FAILED, "解析服务暂时不可用，请稍后重试；文件本身可能也有问题"
         ) from None
 
-    resume.parsed_data = result["parsed_resume"] if result.get("parsed_resume") else {}
+    parsed_data = result["parsed_resume"] if result.get("parsed_resume") else {}
     # 审计 B：不健康不装成成功 —— 状态如实、带 warning，并禁止后续 content_hash 复用。
     # C 方案（S10）：健康警告（没抽到内容）与"部分维未评分"分开：
     # - 健康检查不过 → parsed_blank；
@@ -265,8 +309,28 @@ async def _parse_or_reuse(
     health_warning = _parse_health(result)
     extra_warnings = [str(item) for item in (result.get("warnings") or []) if str(item).strip()]
     warning = health_warning or ("；".join(extra_warnings) if extra_warnings else None)
-    resume.status = "parsed_blank" if health_warning else "parsed"
-    await db.commit()
+    new_status = "parsed_blank" if health_warning else "parsed"
+
+    if is_overwrite:
+        old_path = resume.file_path
+        resume.file_name = file.filename or resume.file_name
+        resume.file_path = file_path
+        resume.file_size = len(file_bytes)
+        resume.content_hash = content_hash
+        resume.raw_text = extracted.get("raw_text")
+        resume.page_count = extracted.get("page_count")
+        resume.parsed_data = parsed_data
+        resume.supplement_json = None
+        resume.status = new_status
+        resume.error_message = None
+        await db.commit()
+        # 解析成功并提交后再删旧文件，避免覆盖失败时旧记录指向不存在的文件
+        if old_path and old_path != file_path:
+            _safe_unlink_upload(old_path, settings_obj)
+    else:
+        resume.parsed_data = parsed_data
+        resume.status = new_status
+        await db.commit()
     return ResumeUploadResponse(
         resume_id=resume.id,
         status=resume.status,
@@ -283,6 +347,7 @@ async def _parse_or_reuse(
 async def upload_resume(
     file: UploadFile = File(...),
     force: bool = Form(False),
+    overwrite: bool = Form(False),
     current_user: User = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
@@ -291,6 +356,9 @@ async def upload_resume(
     # 之后再访问 `current_user.id` 会触发**同步懒加载**（在 async 上下文外 → MissingGreenlet）。
     # 所以入口先取出 id，后续一律用这个纯整数（2026-11-17 实测踩过）。
     user_id = current_user.id
+
+    if force and overwrite:
+        raise _resume_error(400, ERR_INVALID_OPTION, "force 和 overwrite 不能同时使用")
 
     # 审计 I：先限流再干活。一次上传 = 抽文本 + 一次 LLM（30–40s、真金白银），
     # 不挡的话刷接口就能把额度和 worker 全占满。失败请求也计数（见 rate_limit 注释）。
@@ -333,7 +401,7 @@ async def upload_resume(
         raise _resume_error(
             409,
             ERR_PARSE_IN_PROGRESS,
-            "同一份简历正在解析中，请等待 1–3 分钟后再试；完成后重传会直接复用结果，不会重复消耗",
+            "同一份简历正在解析中，请等待 1–3 分钟后再试；完成后重传可选择使用已有结果、新增或覆盖",
             headers={"Retry-After": "60"},
         )
     try:
@@ -345,6 +413,7 @@ async def upload_resume(
             content_hash=content_hash,
             settings_obj=settings_obj,
             force=force,
+            overwrite=overwrite,
         )
     finally:
         await release_parse_lock(lock, user_id, content_hash)

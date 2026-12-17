@@ -234,13 +234,18 @@ export const profileApi = {
    * split 模式含 6 维并发打分 + 单维重试，实测可超 150 秒；后端上限已调到 300s，
    * 这里设 330s 保证客户端不会先断（S13）。
    *
-   * 同一份已解析过的 PDF 默认返回 409（RESUME_ALREADY_PARSED）；用户确认要重新
-   * 解析并新增记录时传 `force: true`，后端会落新文件、重新解析并新增一条简历。
+   * 同一份已解析过的 PDF 默认返回 409（RESUME_ALREADY_PARSED）；用户选择
+   * 「新增一条」时传 `force: true`（新建一条记录，旧记录保留），选择「覆盖已有」
+   * 时传 `overwrite: true`（复用原记录原地覆盖，解析失败保留旧记录）。
    */
-  uploadResumeForParse: (file: File, options?: { force?: boolean }): Promise<UploadParseResult> => {
+  uploadResumeForParse: (
+    file: File,
+    options?: { force?: boolean; overwrite?: boolean },
+  ): Promise<UploadParseResult> => {
     const fd = new FormData()
     fd.append('file', file)
     if (options?.force) fd.append('force', 'true')
+    if (options?.overwrite) fd.append('overwrite', 'true')
     return request.post<UploadParseResult, UploadParseResult>('/resume/upload', fd, {
       timeout: 330000,
       silent: true,

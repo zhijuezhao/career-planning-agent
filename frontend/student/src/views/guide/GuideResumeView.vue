@@ -73,15 +73,24 @@ function cacheParseResult(res: UploadParseResult): void {
   }
 }
 
-async function uploadAndGo(raw: File, force = false): Promise<void> {
-  const res = await profileApi.uploadResumeForParse(raw, { force })
+async function uploadAndGo(
+  raw: File,
+  options: { force?: boolean; overwrite?: boolean } = {},
+): Promise<void> {
+  const res = await profileApi.uploadResumeForParse(raw, options)
   cacheParseResult(res)
   try {
     await journey.fetchStatus()
   } catch {
     // 旅程状态刷新失败（离线等）不阻塞跳转
   }
-  ElMessage.success(force ? '已重新解析并新增简历记录，请核对画像' : '解析完成，请核对画像')
+  ElMessage.success(
+    options.overwrite
+      ? '已覆盖原有简历记录并重新解析，请核对画像'
+      : options.force
+        ? '已重新解析并新增简历记录，请核对画像'
+        : '解析完成，请核对画像',
+  )
   router.push('/guide/parse')
 }
 
@@ -110,25 +119,33 @@ async function onFile(file: { raw: File }): Promise<void> {
       // 同一份已解析过的简历：不偷偷复用，也不直接重复烧 LLM；先提示"已有"让用户选择
       if (status === 409 && detail && typeof detail === 'object' && detail.code === 'RESUME_ALREADY_PARSED') {
         const existingId = (detail as { resume_id?: number }).resume_id
+        let action: 'new' | 'overwrite' | 'cancel' = 'cancel'
         try {
           await ElMessageBox.confirm(
             `系统检测到这份简历已经解析过${existingId ? `（已有记录 #${existingId}）` : ''}，已保留在「我的简历」中。\n` +
-              '点击「重新上传并新增」会重新解析这份简历，并新增一条简历记录；点击「取消」则保留已有记录，不再新增。',
+              '「新增一条」：保留旧记录，重新解析并新增一条简历记录；\n' +
+              '「覆盖已有」：用本次解析结果覆盖已有记录（解析失败会保留原记录）；\n' +
+              '点右上角关闭则取消，什么都不改。',
             '这份简历已有解析记录',
             {
-              confirmButtonText: '重新上传并新增',
-              cancelButtonText: '取消',
+              confirmButtonText: '新增一条',
+              cancelButtonText: '覆盖已有',
               type: 'warning',
               distinguishCancelAndClose: true,
             },
           )
-        } catch {
-          ElMessage.info('已取消重新上传，原有简历记录不变')
+          action = 'new'
+        } catch (choice) {
+          // 点「覆盖已有」按钮 → action='cancel'；点关闭/ESC → 'close'
+          action = choice === 'cancel' ? 'overwrite' : 'cancel'
+        }
+        if (action === 'cancel') {
+          ElMessage.info('已取消，原有简历记录不变')
           return
         }
-        // 用户明确选择重新传一遍：重置计时并强制后端新增一条 Resume 记录
+        // 用户明确选择新增或覆盖：重置计时后带对应策略重新上传
         startElapsed()
-        await uploadAndGo(file.raw, true)
+        await uploadAndGo(file.raw, action === 'overwrite' ? { overwrite: true } : { force: true })
         return
       }
       throw e
