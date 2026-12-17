@@ -66,10 +66,16 @@ def build_family_tree(
     counts_by_family: dict[int, int] | None = None,
     counts_by_key: dict[str, int] | None = None,
     industry_code: str | None = None,
+    category_families: set[int] | None = None,
 ) -> list[dict[str, Any]]:
-    """纯函数：岗位族列表 → 树（大类节点带 children；孤儿/未挂的进「未归类」）。"""
+    """纯函数：岗位族列表 → 树（大类节点带 children；孤儿/未挂的进「未归类」）。
+
+    `category_families`：已经生成过「大类汇总画像」的大类岗位族 id 集合，
+    用来给大类节点标 `profile_count=1`（界面显示「已汇总」）。
+    """
     counts_by_family = counts_by_family or {}
     counts_by_key = counts_by_key or {}
+    category_families = category_families or set()
     rows = list(families)
     categories = [r for r in rows if int(_row_get(r, "level", LEVEL_SPECIALTY) or LEVEL_SPECIALTY) == LEVEL_CATEGORY]
     category_ids = {_row_get(r, "id") for r in categories}
@@ -123,7 +129,8 @@ def build_family_tree(
                 "priority": int(_row_get(cat, "priority", 100) or 100),
                 "is_active": bool(_row_get(cat, "is_active", True)),
                 "is_virtual": False,
-                "profile_count": 0,
+                # 大类只关心「有没有汇总画像」（0/1），细分画像数量不挂到大类上
+                "profile_count": 1 if _row_get(cat, "id") in category_families else 0,
                 "child_count": len(kids),
                 "children": kids,
             }
@@ -154,22 +161,26 @@ def build_family_tree(
 
 async def _load_profile_counts(
     session: AsyncSession, industry_code: str
-) -> tuple[dict[int, int], dict[str, int]]:
+) -> tuple[dict[int, int], dict[str, int], set[int]]:
     rows = (
         await session.execute(
-            select(JobProfile.family_id, JobProfile.title_key).where(
-                JobProfile.node_type != "category"
-            )
+            select(JobProfile.family_id, JobProfile.title_key, JobProfile.node_type)
         )
     ).all()
     by_family: dict[int, int] = {}
     by_key: dict[str, int] = {}
-    for family_id, title_key in rows:
+    category_families: set[int] = set()
+    for family_id, title_key, node_type in rows:
+        if node_type == "category":
+            # 大类汇总画像：只标记「已汇总」，不混进细分画像数量
+            if family_id is not None:
+                category_families.add(int(family_id))
+            continue
         if family_id is not None:
             by_family[family_id] = by_family.get(family_id, 0) + 1
         if title_key:
             by_key[str(title_key)] = by_key.get(str(title_key), 0) + 1
-    return by_family, by_key
+    return by_family, by_key, category_families
 
 
 async def family_tree(session: AsyncSession, industry_code: str) -> dict[str, Any]:
@@ -183,12 +194,13 @@ async def family_tree(session: AsyncSession, industry_code: str) -> dict[str, An
             )
         ).scalars()
     )
-    by_family, by_key = await _load_profile_counts(session, industry_code)
+    by_family, by_key, category_families = await _load_profile_counts(session, industry_code)
     nodes = build_family_tree(
         families,
         counts_by_family=by_family,
         counts_by_key=by_key,
         industry_code=industry_code,
+        category_families=category_families,
     )
     unassigned = sum(node["child_count"] for node in nodes if node["is_virtual"])
     categories = sum(1 for node in nodes if not node["is_virtual"])
@@ -408,6 +420,69 @@ async def auto_classify(session: AsyncSession, industry_code: str) -> dict[str, 
     }
 
 
+async def classify_and_rollup_all(
+    session: AsyncSession, *, industry_codes: list[str] | None = None
+) -> dict[str, Any]:
+    """一键处理：逐个行业「有未归类 → AI 归类」，最后统一重算大类汇总画像。
+
+    - 每个行业包在 savepoint 里：某个行业失败只回滚它自己、记进 `error`，不影响其他行业；
+    - 模型不可用（`FamilyClassifyError`）如实记录，该行业岗位族保持未归类，不伪造归类；
+    - 归类失败的行业照样参与最后的 rollup（已有大类画像照常更新）。
+    """
+    from app.domain.models.collect import IndustryTaxonomy
+    from app.domain.services.job_category_service import rollup_categories
+
+    query = (
+        select(IndustryTaxonomy)
+        .where(IndustryTaxonomy.is_active.is_(True))
+        .order_by(IndustryTaxonomy.code)
+    )
+    if industry_codes:
+        query = query.where(IndustryTaxonomy.code.in_(industry_codes))
+    industries = list((await session.execute(query)).scalars())
+
+    items: list[dict[str, Any]] = []
+    total_created = 0
+    total_assigned = 0
+    failed = 0
+    for industry in industries:
+        item: dict[str, Any] = {
+            "industry_code": industry.code,
+            "name": industry.name,
+            "created_categories": 0,
+            "assigned": 0,
+            "remaining": 0,
+            "note": "",
+            "error": "",
+        }
+        try:
+            async with session.begin_nested():
+                result = await auto_classify(session, industry.code)
+            item["created_categories"] = int(result.get("created_categories") or 0)
+            item["assigned"] = int(result.get("assigned") or 0)
+            item["remaining"] = int(result.get("remaining") or 0)
+            item["note"] = str(result.get("note") or "")
+            total_created += item["created_categories"]
+            total_assigned += item["assigned"]
+        except Exception as exc:  # noqa: BLE001 - 单行业失败不影响其他行业
+            failed += 1
+            item["error"] = str(exc)[:200]
+            logger.warning(
+                "Classify industry failed | industry={} | error={}", industry.code, exc
+            )
+        items.append(item)
+
+    rollup = await rollup_categories(session)
+    await session.flush()
+    return {
+        "industries": items,
+        "total_created": total_created,
+        "total_assigned": total_assigned,
+        "failed": failed,
+        "rollup": rollup,
+    }
+
+
 __all__ = [
     "FamilyClassifyError",
     "LEVEL_CATEGORY",
@@ -416,6 +491,7 @@ __all__ = [
     "_unique_category_title",
     "auto_classify",
     "build_family_tree",
+    "classify_and_rollup_all",
     "family_tree",
     "set_family_parent",
 ]

@@ -11,8 +11,10 @@ from types import SimpleNamespace
 import pytest
 from app.domain.services.job_tree_service import (
     UNASSIGNED_TITLE,
+    FamilyClassifyError,
     _unique_category_title,
     build_family_tree,
+    classify_and_rollup_all,
     set_family_parent,
 )
 
@@ -167,3 +169,86 @@ def test_category_title_renames_when_colliding_with_specialty():
     # 后缀全撞 → 放弃该组（留在未归类），不抛错不伪造
     taken = {"技术研发", "技术研发大类", "技术研发方向", "技术研发类"}
     assert _unique_category_title("技术研发", taken) is None
+
+
+def test_category_profile_count_marks_rolled_up_categories():
+    rows = [
+        _family(1, "前端开发", level=1),
+        _family(2, "后端开发", level=1),
+        _family(10, "Web前端", parent_id=1),
+    ]
+    tree = build_family_tree(rows, industry_code="it", category_families={1})
+    assert {n["title"]: n["profile_count"] for n in tree} == {"前端开发": 1, "后端开发": 0}
+    # 不传 category_families 时大类默认未汇总
+    tree2 = build_family_tree(rows, industry_code="it")
+    assert all(n["profile_count"] == 0 for n in tree2)
+
+
+class _NestedProbe:
+    def __init__(self, log):
+        self.log = log
+
+    async def __aenter__(self):
+        self.log.append("begin")
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        self.log.append("rollback" if exc_type else "commit")
+        return False
+
+
+class _ClassifyAllSession:
+    """假 session：execute 返回行业列表，begin_nested 记录提交/回滚。"""
+
+    def __init__(self, industries, log):
+        self.industries = industries
+        self.log = log
+        self.flushed = 0
+
+    async def execute(self, _stmt):
+        return SimpleNamespace(scalars=lambda: iter(self.industries))
+
+    def begin_nested(self):
+        return _NestedProbe(self.log)
+
+    async def flush(self):
+        self.flushed += 1
+
+
+def test_classify_and_rollup_all_isolates_failed_industry(monkeypatch):
+    from app.domain.services import job_category_service, job_tree_service
+
+    industries = [
+        SimpleNamespace(code="it", name="互联网/IT"),
+        SimpleNamespace(code="finance", name="金融"),
+    ]
+    log: list[str] = []
+    session = _ClassifyAllSession(industries, log)
+    rollup_calls: list[object] = []
+
+    async def fake_classify(_session, code):
+        if code == "finance":
+            raise FamilyClassifyError("模型不可用（测试）")
+        return {"created_categories": 1, "assigned": 2, "remaining": 0, "note": "ok"}
+
+    async def fake_rollup(_session, **_kw):
+        rollup_calls.append(True)
+        return {"categories": 1, "rolled": 1, "skipped": 0}
+
+    monkeypatch.setattr(job_tree_service, "auto_classify", fake_classify)
+    monkeypatch.setattr(job_category_service, "rollup_categories", fake_rollup)
+
+    result = asyncio.run(classify_and_rollup_all(session))
+
+    assert result["total_created"] == 1
+    assert result["total_assigned"] == 2
+    assert result["failed"] == 1
+    items = {i["industry_code"]: i for i in result["industries"]}
+    assert items["it"]["assigned"] == 2 and items["it"]["error"] == ""
+    assert "模型不可用" in items["finance"]["error"]
+    # 失败行业只回滚自己的 savepoint，成功行业正常提交
+    assert log == ["begin", "commit", "begin", "rollback"]
+    # 归类失败也不影响最后统一重算大类汇总画像
+    assert rollup_calls == [True]
+    assert result["rollup"]["rolled"] == 1
+    assert session.flushed == 1

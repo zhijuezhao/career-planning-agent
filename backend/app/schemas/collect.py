@@ -127,6 +127,30 @@ class CategoryRollupResponse(BaseModel):
     skipped_reasons: list[str] = Field(default_factory=list)
 
 
+class ClassifyAllRequest(BaseModel):
+    """一键归类并重算：不传行业 = 全部启用中的行业。"""
+
+    industry_codes: list[str] | None = None
+
+
+class IndustryClassifyItem(BaseModel):
+    industry_code: str
+    name: str
+    created_categories: int = 0
+    assigned: int = 0
+    remaining: int = 0
+    note: str = ""
+    error: str = ""
+
+
+class ClassifyAllResponse(BaseModel):
+    industries: list[IndustryClassifyItem] = Field(default_factory=list)
+    total_created: int = 0
+    total_assigned: int = 0
+    failed: int = 0
+    rollup: CategoryRollupResponse
+
+
 class AutoClassifyResponse(BaseModel):
     created_categories: int
     assigned: int
@@ -160,6 +184,8 @@ __all__ = [
     "BulkApproveRequest",
     "CategoryRollupRequest",
     "CategoryRollupResponse",
+    "ClassifyAllRequest",
+    "ClassifyAllResponse",
     "FamilyCreate",
     "FamilyListResponse",
     "FamilyResponse",
@@ -168,6 +194,7 @@ __all__ = [
     "FamilyUpdate",
     "GenerateFamiliesRequest",
     "IndustryCreate",
+    "IndustryClassifyItem",
     "IndustryListResponse",
     "IndustryResponse",
     "IndustryUpdate",

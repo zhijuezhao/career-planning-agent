@@ -5,6 +5,7 @@ import { Document, Folder, FolderOpened } from '@element-plus/icons-vue'
 import {
   autoClassifyFamilies,
   bulkApproveFamilies,
+  classifyAllFamilies,
   createFamily,
   createIndustry,
   deleteFamily,
@@ -13,6 +14,7 @@ import {
   getFamilyTree,
   listFamilies,
   listIndustries,
+  rollupFamilies,
   updateFamily,
   updateIndustry,
   type FamilyTreeNode,
@@ -32,6 +34,8 @@ const treeItems = ref<FamilyTreeNode[]>([])
 /** 结构树（大类 › 细分，文件夹可展开）/ 列表（草案批量通过） */
 const viewMode = ref<'tree' | 'list'>('tree')
 const classifying = ref(false)
+const classifyingAll = ref(false)
+const rollingUp = ref(false)
 const currentCode = ref('')
 const selected = ref<JobFamily[]>([])
 const loading = ref(false)
@@ -122,6 +126,50 @@ async function doAutoClassify() {
     ElMessage.warning(detail || '自动归类失败，岗位族仍然留在「未归类」，可以手动归入大类')
   } finally {
     classifying.value = false
+  }
+}
+
+/** 重算当前行业的大类汇总画像（由子细分画像确定性汇总，零 LLM 成本） */
+async function doRollup() {
+  if (!currentCode.value) return
+  rollingUp.value = true
+  try {
+    const res = await rollupFamilies(currentCode.value)
+    const skipped = res.skipped_reasons?.length
+      ? `；跳过 ${res.skipped} 个：${res.skipped_reasons.slice(0, 2).join('；')}`
+      : ''
+    ElMessage.success(`重算完成：${res.rolled}/${res.categories} 个大类已生成汇总画像${skipped}`)
+    await loadFamilies()
+  } catch (err) {
+    const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    ElMessage.warning(detail || '重算汇总画像失败，请稍后重试')
+  } finally {
+    rollingUp.value = false
+  }
+}
+
+/** 一键处理所有行业：有未归类 → AI 归类；最后统一重算大类汇总画像 */
+async function doClassifyAll() {
+  classifyingAll.value = true
+  try {
+    const res = await classifyAllFamilies()
+    const failedNames = res.industries
+      .filter((item) => item.error)
+      .map((item) => item.name || item.industry_code)
+    const summary = `新建 ${res.total_created} 个大类、归类 ${res.total_assigned} 个岗位族；重算大类画像 ${res.rollup.rolled}/${res.rollup.categories}`
+    if (failedNames.length) {
+      ElMessage.warning(
+        `${summary}；${failedNames.length} 个行业归类失败（${failedNames.join('、')}），它们保持未归类，可手动重试`,
+      )
+    } else {
+      ElMessage.success(summary)
+    }
+    await refresh()
+  } catch (err) {
+    const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    ElMessage.warning(detail || '一键归类失败，岗位族保持原样，可稍后重试')
+  } finally {
+    classifyingAll.value = false
   }
 }
 
@@ -292,6 +340,21 @@ onMounted(refresh)
                 >
                   AI 归类
                 </el-button>
+                <el-button
+                  :disabled="!currentCode"
+                  :loading="rollingUp"
+                  @click="doRollup"
+                >
+                  重算汇总
+                </el-button>
+                <el-button
+                  type="warning"
+                  plain
+                  :loading="classifyingAll"
+                  @click="doClassifyAll"
+                >
+                  全部归类并汇总
+                </el-button>
                 <el-button :disabled="!currentCode" @click="familyDialog = true">新增大类</el-button>
               </template>
               <template v-else>
@@ -334,6 +397,7 @@ onMounted(refresh)
                 <template v-if="data.level === 1">
                   <span class="node-meta">{{ data.child_count }} 个细分</span>
                   <el-tag v-if="data.is_virtual" size="small" type="warning">待归类</el-tag>
+                  <el-tag v-else-if="data.profile_count > 0" size="small" type="success">已汇总</el-tag>
                 </template>
                 <template v-else>
                   <el-tag size="small" :type="data.status === 'approved' ? 'success' : 'info'">

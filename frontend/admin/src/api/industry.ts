@@ -63,6 +63,33 @@ export interface AutoClassifyResult {
   tree: FamilyTreeResponse
 }
 
+export interface CategoryRollupResult {
+  categories: number
+  rolled: number
+  skipped: number
+  linked_profiles: number
+  backfilled_family_ids: number
+  skipped_reasons: string[]
+}
+
+export interface IndustryClassifyItem {
+  industry_code: string
+  name: string
+  created_categories: number
+  assigned: number
+  remaining: number
+  note: string
+  error: string
+}
+
+export interface ClassifyAllResult {
+  industries: IndustryClassifyItem[]
+  total_created: number
+  total_assigned: number
+  failed: number
+  rollup: CategoryRollupResult
+}
+
 export function listIndustries(includeInactive = false) {
   return get<{ total: number; items: Industry[] }>('/v1/admin/collect/industries', {
     params: { include_inactive: includeInactive },
@@ -107,6 +134,20 @@ export function getFamilyTree(industry_code: string) {
 /** 让模型把「未归类」的岗位族归到大类下（模型不可用时后端返回 503，不伪造归类）。 */
 export function autoClassifyFamilies(industry_code: string) {
   return post<AutoClassifyResult>('/v1/admin/collect/families/auto-classify', { industry_code })
+}
+
+/** 一键处理：逐个行业 AI 归类（有未归类的），再统一重算大类汇总画像。不传 = 全部启用行业 */
+export function classifyAllFamilies(industry_codes?: string[]) {
+  return post<ClassifyAllResult>('/v1/admin/collect/families/classify-all', {
+    industry_codes: industry_codes ?? null,
+  })
+}
+
+/** 重算大类汇总画像（不传行业 = 全部大类；顺带回填存量画像的细分族归属） */
+export function rollupFamilies(industry_code?: string | null) {
+  return post<CategoryRollupResult>('/v1/admin/collect/families/rollup', {
+    industry_code: industry_code ?? null,
+  })
 }
 
 export function deleteFamily(id: number) {

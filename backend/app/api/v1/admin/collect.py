@@ -27,6 +27,8 @@ from app.schemas.collect import (
     BulkApproveRequest,
     CategoryRollupRequest,
     CategoryRollupResponse,
+    ClassifyAllRequest,
+    ClassifyAllResponse,
     FamilyCreate,
     FamilyListResponse,
     FamilyResponse,
@@ -149,6 +151,24 @@ async def auto_classify_families(
         await db.rollback()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return AutoClassifyResponse(**result)
+
+
+@router.post("/families/classify-all", response_model=ClassifyAllResponse)
+async def classify_all_families(
+    data: ClassifyAllRequest,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """一键处理：逐个行业 AI 归类（有未归类的），再统一重算大类汇总画像。"""
+    try:
+        result = await job_tree_service.classify_and_rollup_all(
+            db, industry_codes=data.industry_codes or None
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    return ClassifyAllResponse(**result)
 
 
 @router.post("/families/rollup", response_model=CategoryRollupResponse)
