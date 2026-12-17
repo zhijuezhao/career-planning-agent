@@ -329,6 +329,8 @@ export const profileApi = {
     payload: { items?: Record<string, Record<string, any>>; declared_absent?: string[] },
   ): Promise<SupplementResult> =>
     request.post<SupplementResult, SupplementResult>(`/resume/${resumeId}/supplement`, payload, {
+      // 补齐维度会触发 LLM 重评，耗时可能超过默认 30s：和报告生成一样单独放宽到 180s
+      timeout: 180000,
       silent: true,
     }),
 }

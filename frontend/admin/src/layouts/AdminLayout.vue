@@ -15,8 +15,10 @@ import {
   Files,
   Fold,
   Odometer,
+  OfficeBuilding,
   Setting,
   Upload,
+  User,
 } from '@element-plus/icons-vue'
 
 const route = useRoute()
@@ -37,6 +39,7 @@ const navSections = [
     title: '数据资产',
     items: [
       { path: '/jobs', title: '岗位管理', icon: Briefcase },
+      { path: '/companies', title: '公司导航', icon: OfficeBuilding },
       { path: '/raw-data', title: '原始数据', icon: Document },
       { path: '/import', title: '数据导入', icon: Upload },
     ],
@@ -56,7 +59,7 @@ const navSections = [
   {
     title: '运营',
     items: [
-      { path: '/users', title: '用户管理', icon: 'User' as never },
+      { path: '/users', title: '用户管理', icon: User },
       { path: '/chat', title: '对话记录', icon: ChatDotRound },
     ],
   },
