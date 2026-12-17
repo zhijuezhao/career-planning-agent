@@ -73,6 +73,18 @@ function cacheParseResult(res: UploadParseResult): void {
   }
 }
 
+async function uploadAndGo(raw: File, force = false): Promise<void> {
+  const res = await profileApi.uploadResumeForParse(raw, { force })
+  cacheParseResult(res)
+  try {
+    await journey.fetchStatus()
+  } catch {
+    // 旅程状态刷新失败（离线等）不阻塞跳转
+  }
+  ElMessage.success(force ? '已重新解析并新增简历记录，请核对画像' : '解析完成，请核对画像')
+  router.push('/guide/parse')
+}
+
 async function onFile(file: { raw: File }): Promise<void> {
   if (!file?.raw) return
   if (uploading.value) return   // 防重入：解析一次可能要 40s，双击不能发两份
@@ -90,15 +102,37 @@ async function onFile(file: { raw: File }): Promise<void> {
   uploadingName.value = file.raw.name
   startElapsed()
   try {
-    const res = await profileApi.uploadResumeForParse(file.raw)
-    cacheParseResult(res)
     try {
-      await journey.fetchStatus()
-    } catch {
-      // 旅程状态刷新失败（离线等）不阻塞跳转
+      await uploadAndGo(file.raw)
+    } catch (e: any) {
+      const status = e?.response?.status
+      const detail = e?.response?.data?.detail
+      // 同一份已解析过的简历：不偷偷复用，也不直接重复烧 LLM；先提示"已有"让用户选择
+      if (status === 409 && detail && typeof detail === 'object' && detail.code === 'RESUME_ALREADY_PARSED') {
+        const existingId = (detail as { resume_id?: number }).resume_id
+        try {
+          await ElMessageBox.confirm(
+            `系统检测到这份简历已经解析过${existingId ? `（已有记录 #${existingId}）` : ''}，已保留在「我的简历」中。\n` +
+              '点击「重新上传并新增」会重新解析这份简历，并新增一条简历记录；点击「取消」则保留已有记录，不再新增。',
+            '这份简历已有解析记录',
+            {
+              confirmButtonText: '重新上传并新增',
+              cancelButtonText: '取消',
+              type: 'warning',
+              distinguishCancelAndClose: true,
+            },
+          )
+        } catch {
+          ElMessage.info('已取消重新上传，原有简历记录不变')
+          return
+        }
+        // 用户明确选择重新传一遍：重置计时并强制后端新增一条 Resume 记录
+        startElapsed()
+        await uploadAndGo(file.raw, true)
+        return
+      }
+      throw e
     }
-    ElMessage.success('解析完成，请核对画像')
-    router.push('/guide/parse')
   } catch (e: any) {
     // 超时 / 网络中断（没有 response）：后端**仍在解析且会落库**（实测），
     // 所以不能提示"请重试"——那会让用户把同一份简历再传一遍。

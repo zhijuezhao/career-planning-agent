@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from loguru import logger
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,12 +58,21 @@ ERR_PARSE_TIMEOUT = "RESUME_PARSE_TIMEOUT"
 ERR_RATE_LIMITED = "RESUME_RATE_LIMITED"
 #: P52：同一份文件正在解析中（并发重复上传）→ 409，等前一次跑完再重传即可复用
 ERR_PARSE_IN_PROGRESS = "RESUME_PARSE_IN_PROGRESS"
+#: 同一份文件已经解析完成：默认不重复烧 LLM，前端提示已有并让用户决定是否强制重传新增
+ERR_ALREADY_PARSED = "RESUME_ALREADY_PARSED"
 
 
 def _resume_error(
-    status: int, code: str, message: str, headers: dict[str, str] | None = None
+    status: int,
+    code: str,
+    message: str,
+    headers: dict[str, str] | None = None,
+    extra: dict | None = None,
 ) -> HTTPException:
-    return HTTPException(status_code=status, detail={"code": code, "message": message}, headers=headers)
+    detail: dict = {"code": code, "message": message}
+    if extra:
+        detail.update(extra)
+    return HTTPException(status_code=status, detail=detail, headers=headers)
 
 
 async def _mark_resume_failed(db: AsyncSession, resume_id: IDPath, message: str) -> None:
@@ -106,34 +115,6 @@ def _parse_health(result: dict) -> str | None:
     )
 
 
-def _parse_response_from_stored(resume: Resume) -> ResumeUploadResponse:
-    """把库里**已解析**的简历还原成 `/upload` 的响应体（**不再跑一次 LLM**）。
-
-    `five_layers` 没有落库（库里只有 `parsed_data` = LLM 的原始解析结果），但它是
-    `parsed_data` 经 `map_to_five_layers()` **纯本地规则**推导出来的 —— 所以这里现场重算一遍，
-    零 LLM 调用、结果与首次上传完全一致。
-    """
-    from app.core.resume_agent.schemas import ParsedResume
-    from app.core.resume_agent.tools.five_layer_mapper import map_to_five_layers
-
-    parsed = resume.parsed_data or {}
-    five_layers = None
-    try:
-        five_layers = map_to_five_layers(ParsedResume.model_validate(parsed))
-    except Exception:  # noqa: BLE001 - 存量数据形状不合法时降级：只回评分，不炸接口
-        logger.warning("复用已解析简历时五层映射失败 | resume_id={}", resume.id)
-    return ResumeUploadResponse(
-        resume_id=resume.id,
-        status=resume.status,
-        five_layers=five_layers,
-        dimension_scoring=parsed.get("dimension_scoring"),
-        rubric_version=RUBRIC_VERSION,
-        # 复用路径也要把证据带回去（前端确认画像时随表单提交）
-        evidence_pool=parsed.get("evidence_pool") or [],
-        scoring_meta=(parsed.get("scoring_meta") if isinstance(parsed, dict) else None),
-    )
-
-
 async def _parse_or_reuse(
     *,
     file: UploadFile,
@@ -142,16 +123,19 @@ async def _parse_or_reuse(
     file_bytes: bytes,
     content_hash: str,
     settings_obj,
+    force: bool = False,
 ) -> ResumeUploadResponse:
-    """同一份文件：已解析过就复用；否则落盘 → 抽文本 → 解析 → 落库。
+    """同一份文件：已解析过就提示已有；用户确认强制重传时再解析并新增一条记录。
 
     ⚠️ **调用方必须持有 P52 advisory lock**（`try_acquire_parse_lock`）：
     这里的"查重 → 落库"窗口需要互斥，否则并发会双双查不到、双双解析
     （双倍 LLM 花费 + 两条重复记录）。
 
-    2026-10-04 实测事故（为什么要复用）：本接口是同步解析（35–40s），而前端
+    2026-10-04 实测事故（为什么要提示已有）：本接口是同步解析（35–40s），而前端
     axios 超时 30s；客户端 abort 后后端照常跑完落库，用户点"重试"又解析一次，
-    同一份简历被完整解析 3 次。所以"查 content_hash 复用"必须保留。
+    同一份简历被完整解析 3 次。所以默认命中已解析记录时不自动新建，而是返回 409
+    `RESUME_ALREADY_PARSED`，前端提示"已有"；只有用户明确选择"重新上传并新增"
+    （`force=True`）才落新文件、重新解析、新增一条 Resume 记录。
     """
     existing = (
         await db.execute(
@@ -165,14 +149,19 @@ async def _parse_or_reuse(
             .limit(1)
         )
     ).scalar_one_or_none()
-    if existing is not None:
+    if existing is not None and not force:
         logger.info(
-            "重复上传同一份简历，复用已解析结果 | user_id={} | resume_id={} | hash={}",
+            "重复上传同一份简历，提示已有 | user_id={} | resume_id={} | hash={}",
             user_id,
             existing.id,
             content_hash[:12],
         )
-        return _parse_response_from_stored(existing)
+        raise _resume_error(
+            409,
+            ERR_ALREADY_PARSED,
+            "这份简历已经解析过了，已保留在「我的简历」中；如需重新解析并新增一条记录，请选择重新上传。",
+            extra={"resume_id": existing.id},
+        )
 
     # `save_upload_file` 会重算一次 sha256（与入参相同）；这里只取路径，不覆盖锁的 key 依据。
     file_path, _stored_hash = save_upload_file(file_bytes, user_id, file.filename)
@@ -293,6 +282,7 @@ async def _parse_or_reuse(
 @router.post("/upload", status_code=200, response_model=ResumeUploadResponse)
 async def upload_resume(
     file: UploadFile = File(...),
+    force: bool = Form(False),
     current_user: User = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
@@ -354,6 +344,7 @@ async def upload_resume(
             file_bytes=file_bytes,
             content_hash=content_hash,
             settings_obj=settings_obj,
+            force=force,
         )
     finally:
         await release_parse_lock(lock, user_id, content_hash)

@@ -81,6 +81,7 @@ def test_upload_persists_raw_text_for_audit(client: TestClient, auth_token: str)
     resp = client.post(
         "/api/v1/resume/upload",
         files={"file": ("resume.pdf", MINIMAL_PDF, "application/pdf")},
+        data={"force": "true"},  # 上一测试已传过同文件，这里强制新增一条验证 raw_text 落库
         headers={"Authorization": f"Bearer {auth_token}"},
     )
     assert resp.status_code == 200
@@ -184,6 +185,7 @@ def test_upload_rate_limited(client: TestClient, monkeypatch):
         r = client.post(
             "/api/v1/resume/upload",
             files={"file": ("resume.pdf", MINIMAL_PDF, "application/pdf")},
+            data={"force": "true"},  # 限流先于同文件查重：强制新增保证前两次都返回 200
             headers=headers,
         )
         assert r.status_code == 200, r.text

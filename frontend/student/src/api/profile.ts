@@ -233,13 +233,14 @@ export const profileApi = {
    * ⚠️⚠️ 这一次请求**必须单独放宽超时**：后端是**同步解析**（LLM 跑完才返回），
    * split 模式含 6 维并发打分 + 单维重试，实测可超 150 秒；后端上限已调到 300s，
    * 这里设 330s 保证客户端不会先断（S13）。
-   * 超时后 axios 会 abort，但后端**会照常跑完并落库** —— 用户看到的是"解析失败，请重试"，
-   * 重试又让同一份简历被再解析一遍（2026-10-04 实测：同一 content_hash 落了 3 条记录、
-   * 烧了 3 次 LLM）。后端另有按 `content_hash` 复用已解析结果的兜底，两条一起才彻底闭环。
+   *
+   * 同一份已解析过的 PDF 默认返回 409（RESUME_ALREADY_PARSED）；用户确认要重新
+   * 解析并新增记录时传 `force: true`，后端会落新文件、重新解析并新增一条简历。
    */
-  uploadResumeForParse: (file: File): Promise<UploadParseResult> => {
+  uploadResumeForParse: (file: File, options?: { force?: boolean }): Promise<UploadParseResult> => {
     const fd = new FormData()
     fd.append('file', file)
+    if (options?.force) fd.append('force', 'true')
     return request.post<UploadParseResult, UploadParseResult>('/resume/upload', fd, {
       timeout: 330000,
       silent: true,

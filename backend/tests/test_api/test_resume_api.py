@@ -67,30 +67,23 @@ def uploaded_resume_id(client: TestClient, auth_token: str) -> int:
     return resp.json()["resume_id"]
 
 
-def test_same_pdf_uploaded_twice_reuses_parsed_result(
+def test_same_pdf_uploaded_twice_returns_already_parsed(
     client: TestClient, auth_token: str, uploaded_resume_id: int
 ):
-    """回归（2026-10-04 事故）：同一份 PDF 重复上传必须**复用**已解析结果。
+    """同一份已解析 PDF 再上传：默认返回 409 提示已有，不新建记录也不重复烧 LLM。
 
-    事故链条：本接口是**同步解析**（LLM 跑完才返回，实测 1 页 PDF 35–40 秒），
-    而学生端 axios 全局超时是 **30 秒** → 客户端先 abort、后端照常跑完并落库，
-    用户看到"解析失败，请重试"就再传一次。实测同一份简历（content_hash 相同）
-    被完整解析 **3 次**：3 条重复记录 + 3 次 LLM 花费。
-
-    修法：上传前按 `(user_id, content_hash, status='parsed')` 查已有记录，命中就复用
-    （`five_layers` 由 `parsed_data` 本地重算，零 LLM）。所以这里断言 resume_id 不变。
+    前端拿到 `RESUME_ALREADY_PARSED` 后弹窗提示已有，由用户选择「重新上传并新增」。
     """
     resp = client.post(
         "/api/v1/resume/upload",
         files={"file": ("again.pdf", MINIMAL_PDF, "application/pdf")},
         headers={"Authorization": f"Bearer {auth_token}"},
     )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["resume_id"] == uploaded_resume_id, "重复上传不该新建简历记录"
-    assert body["status"] == "parsed"
-    # 复用路径要能把 five_layers 还原出来（纯本地映射）；还原失败会被降级成 None
-    assert body["five_layers"] is not None
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert detail["code"] == "RESUME_ALREADY_PARSED"
+    assert detail["resume_id"] == uploaded_resume_id
+    assert "已经解析过" in detail["message"]
 
 
 def test_get_latest_resume(client: TestClient, auth_token: str, uploaded_resume_id: int):
@@ -115,6 +108,45 @@ def test_get_resume_detail(client: TestClient, auth_token: str, uploaded_resume_
     assert data["resume_id"] == uploaded_resume_id
     assert data["file_name"] == "test.pdf"
     assert "parsed_data" in data
+
+
+def test_force_upload_creates_new_resume_record(
+    client: TestClient, auth_token: str, uploaded_resume_id: int
+):
+    """用户确认重新上传后：新增一条 Resume 记录，旧记录保留，不覆盖。"""
+    resp = client.post(
+        "/api/v1/resume/upload",
+        files={"file": ("again.pdf", MINIMAL_PDF, "application/pdf")},
+        data={"force": "true"},
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["resume_id"] != uploaded_resume_id, "强制重传必须新增记录"
+    assert body["status"] == "parsed"
+    assert body["five_layers"] is not None
+
+    # 旧记录仍在且可读；最新简历变成新记录
+    old = client.get(
+        f"/api/v1/resume/{uploaded_resume_id}",
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert old.status_code == 200
+    latest = client.get(
+        "/api/v1/resume/latest",
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert latest.status_code == 200
+    assert latest.json()["resume_id"] == body["resume_id"]
+
+    # 未带 force 再传同一份：仍然提示已有，并指向最新那条记录
+    again = client.post(
+        "/api/v1/resume/upload",
+        files={"file": ("again3.pdf", MINIMAL_PDF, "application/pdf")},
+        headers={"Authorization": f"Bearer {auth_token}"},
+    )
+    assert again.status_code == 409
+    assert again.json()["detail"]["resume_id"] == body["resume_id"]
 
 
 def test_get_resume_not_found(client: TestClient, auth_token: str):
