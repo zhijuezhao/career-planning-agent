@@ -13,7 +13,7 @@ from app.domain.models.dimension_weight import DimensionWeight
 from app.domain.models.job import JobProfile
 from app.domain.models.profile_snapshot import ProfileSnapshot
 from app.domain.models.vector import JobMatchEmbedding
-from app.domain.services.job_query_service import job_dimension_scores
+from app.domain.services.job_query_service import extract_job_dimensions
 from app.infrastructure.database import async_session_factory
 
 
@@ -683,6 +683,55 @@ def _mark_fallback(
     return results
 
 
+async def _load_weights_bulk(session, industries: set[str]) -> dict[str, dict[str, float]]:
+    """一次 SQL 取回多个行业的维度权重（替代逐岗位 `get_dimension_weights` 的 N+1 查询）。
+
+    查询失败时按行业返回 `{}`（调用方回落默认权重），与原逐行业查询的容错口径一致。
+    """
+    names = sorted({str(name or "").strip() or "技术研发岗" for name in industries})
+    result: dict[str, dict[str, float]] = {name: {} for name in names}
+    if not names:
+        return result
+    try:
+        rows = (
+            await session.execute(
+                select(DimensionWeight).where(DimensionWeight.job_category.in_(names))
+            )
+        ).scalars().all()
+    except Exception as exc:  # noqa: BLE001 - 权重读不到不该拖垮整轮匹配
+        logger.warning("Failed to load dimension weights in bulk | error={}", exc)
+        return result
+    for row in rows:
+        category = str(getattr(row, "job_category", "") or "")
+        if category in result:
+            result[category][row.top_dimension] = row.weight
+    return result
+
+
+async def _load_profiles_by_ids(session, job_profile_ids: list[int]) -> dict[int, JobProfile]:
+    """一次 SQL 按 id 批量取岗位画像（替代逐条 `select(JobProfile).where(id==...)`）。"""
+    ids = sorted({int(job_id) for job_id in job_profile_ids if job_id is not None})
+    if not ids:
+        return {}
+    rows = (
+        await session.execute(select(JobProfile).where(JobProfile.id.in_(ids)))
+    ).scalars().all()
+    return {int(row.id): row for row in rows}
+
+
+async def _load_profile_titles(session, profile_ids: set[int]) -> dict[int, str | None]:
+    """一次 SQL 批量取父岗位标题（替代循环里逐条查 parent）。"""
+    ids = sorted({int(pid) for pid in profile_ids if pid is not None})
+    if not ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(JobProfile.id, JobProfile.title).where(JobProfile.id.in_(ids))
+        )
+    ).all()
+    return {int(row[0]): row[1] for row in rows}
+
+
 async def _score_hits(
     snapshot: ProfileSnapshot,
     hits: list[dict[str, Any]],
@@ -699,7 +748,21 @@ async def _score_hits(
     skill_weight = float(get_settings().matching_skill_weight or 0.0)
     # 岗位二级树：一次把全量岗位族读进来，给每条命中补「大类 › 细分」路径
     fam_map = await _load_family_map(session)
-    parent_titles: dict[int, str | None] = {}
+    # 性能：原先每个命中岗位要查 3 次库（六维 + 岗位行 + 行业权重），N 条命中 = 3N 次往返；
+    # 现在岗位行、维度权重、父岗位标题各一次批量查询，查询次数与命中数无关。
+    profiles = await _load_profiles_by_ids(
+        session, [hit["job_profile_id"] for hit in hits]
+    )
+    weights_by_industry = await _load_weights_bulk(
+        session,
+        {(profile.industry if profile else None) or "技术研发岗" for profile in profiles.values()},
+    )
+    parent_ids = {
+        int(profile.parent_id)
+        for profile in profiles.values()
+        if profile is not None and isinstance(getattr(profile, "parent_id", None), int)
+    }
+    parent_titles: dict[int, str | None] = await _load_profile_titles(session, parent_ids)
 
     results: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
@@ -708,18 +771,12 @@ async def _score_hits(
         distance = hit["distance"]
 
         try:
-            # 岗位侧六维：**读画像**（2026-09-27 P5 起）——`requirement_intensity` 里的
-            # 中文六维，与学生侧同名（`core/dimensions/rubrics.py`）。
-            # 此前读的是 `dimension_scores` 表 `profile_type='job'` 的行，而**全仓没人写那种行**
-            # → 岗位侧恒为 `{}` → `compute_match_score` 里 `job_score=0` 被当"无要求=满匹配"，
-            # 六维对比实际完全没参与。缺画像时仍是 `{}`（行为与切换前一致，不会更差）。
-            job_dims = await job_dimension_scores(session, job_profile_id)
-
-            # 岗位行：既取行业（配权重 R-5.1），也取**核心技能**（B5 的技能维度）。
-            # 一次查询两用 —— 原先只 select industry，现在换成整行，查询数不变。
-            job_profile = (
-                await session.execute(select(JobProfile).where(JobProfile.id == job_profile_id))
-            ).scalar_one_or_none()
+            # 岗位行、六维画像（P5 起读 requirement_intensity）、核心技能（B5）
+            # 全部来自上面批量预取的同一批行，循环里零数据库查询。
+            job_profile = profiles.get(int(job_profile_id))
+            job_dims = extract_job_dimensions(
+                job_profile.requirement_intensity if job_profile is not None else None
+            )
 
             # 量程一致性（2026-10-25 十分制，评审 R2）：两侧 rubric_version 必须相同，
             # 否则 1.5–9.5 的旧画像会和 1–10 的新画像混算，结论不可比。
@@ -736,7 +793,7 @@ async def _score_hits(
                 raise ScaleMismatchError(user_version, job_version)
 
             job_industry = (job_profile.industry if job_profile else None) or "技术研发岗"
-            weights = await get_dimension_weights(job_industry, session=session)
+            weights = weights_by_industry.get(job_industry) or {}
             if not weights:
                 weights = {dim: 1.0 for dim in user_dims}
 
@@ -778,20 +835,6 @@ async def _score_hits(
         ):
             # 有画像但没版本 → 无法比较，如实标注（不假装一致）
             analysis["scale_version_unknown"] = True
-
-        if (
-            job_profile is not None
-            and isinstance(job_profile.parent_id, int)
-            and job_profile.parent_id not in parent_titles
-        ):
-            parent = (
-                await session.execute(
-                    select(JobProfile.id, JobProfile.title).where(
-                        JobProfile.id == job_profile.parent_id
-                    )
-                )
-            ).first()
-            parent_titles[int(job_profile.parent_id)] = parent[1] if parent else None
 
         results.append({
             "job_profile_id": job_profile_id,
@@ -957,15 +1000,20 @@ async def _rule_only_results(
             .limit(RULE_ONLY_SCAN_LIMIT)
         )
     ).scalars().all()
+    # 一次查完全部行业权重：原先是每个岗位查 2 次库（六维 + 权重），N 个岗位 = 2N 次往返。
+    weights_by_industry = await _load_weights_bulk(
+        session, {(job.industry or "技术研发岗") for job in jobs}
+    )
 
     results: list[dict[str, Any]] = []
     for job in jobs:
-        job_dims = await job_dimension_scores(session, job.id)
+        # 六维直接读画像列（与 job_dimension_scores 同一套 extract_job_dimensions），不再查库
+        job_dims = extract_job_dimensions(job.requirement_intensity)
         job_skills = extract_key_skills(job)
         if not job_dims and not job_skills:
             continue  # 没画像也没技能 → 这一层说不出任何话，交给 catalog 兜底
 
-        weights = await get_dimension_weights(job.industry or "技术研发岗", session=session)
+        weights = weights_by_industry.get(job.industry or "技术研发岗") or {}
         if not weights:
             weights = {dim: 1.0 for dim in user_dims}
 
